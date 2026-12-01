@@ -507,6 +507,41 @@ public:
     /// 動力学でなく解析ハンドリング値）。
     bool handlingActive() const { return handling_active_; }
 
+    /// Begin a HOLD: a hand lifts the craft from its current pose to (x, y, alt) — NED [m],
+    /// alt = height up (NED z = −alt, like startHandling's carry_alt) — while SLERPing the
+    /// attitude to att_ned (ZYX Euler roll/pitch/yaw [rad] of body FRD → NED; roll/pitch absolute,
+    /// yaw RELATIVE to the heading at the start, so 0 keeps it) over lift_s [s]
+    /// (one smootherstep), then KEEPS it there at zero velocity indefinitely until
+    /// startThrow() or startHandling(). The body is kinematic the whole time (thrust and
+    /// contact are ignored); the IMU reads the trajectory's specific force (+1 g support
+    /// while held: [0,0,−9.81] FRD when level) and the gyro its angular rate.
+    /// 保持を開始: 手が機体を現在の姿勢から (x, y, alt)（NED[m]、alt は上向き高さ＝NED z=−alt。
+    /// startHandling の carry_alt と同じ）へ lift_s[s] で持ち上げ（smootherstep 1 相）、姿勢を
+    /// att_ned（機体 FRD→NED の ZYX オイラー roll/pitch/yaw[rad]。roll/pitch は絶対、yaw は開始時の方位からの
+    /// 相対で 0 なら方位を保つ）へ SLERP し、その後 startThrow() か
+    /// startHandling() まで速度ゼロで保持し続ける。この間ずっとキネマティック（推力・接触は無視）。
+    /// IMU は軌道の加速度計測定値（保持中は +1 g の支え: 水平で FRD [0,0,−9.81]）、ジャイロは角速度を読む。
+    void startHold(const sf::math::Vec3& pos_ned, const sf::math::Vec3& att_ned, float lift_s);
+
+    /// Begin a THROW from a completed hold (returns false — and does nothing — unless the
+    /// craft is held at rest, i.e. the hold's lift phase is over). Over push_s [s] the hand
+    /// accelerates the craft from rest to vel_ned [m/s, NED] (velocity = vel·S(u), one
+    /// smootherstep) while SLERPing the attitude to att_ned (ZYX Euler [rad], yaw relative as in startHold()); the IMU reads
+    /// the true specific force of that push. At release the rigid body gets vel_ned and the
+    /// body angular rate rate_frd [rad/s, body FRD], the hand lets go and the normal dynamics
+    /// take over (free fall when the motors are off: the accelerometer then reads ~0).
+    /// 保持の完了後に投げを開始（保持の持上げ相が終わり静止して保持されていなければ false を返し何も
+    /// しない）。push_s[s] の間、手が機体を静止から vel_ned[m/s、NED] まで加速し（速度 = vel·S(u)、
+    /// smootherstep 1 相）、姿勢を att_ned（ZYX オイラー[rad]、yaw は startHold() と同じく相対）へ SLERP する。IMU はその押しの真の
+    /// 加速度計測定値を読む。離す瞬間に剛体へ vel_ned と機体角速度 rate_frd[rad/s、機体 FRD] を与え、
+    /// 手を離して通常の動力学に戻す（モータ停止なら自由落下: 加速度計は ~0 を読む）。
+    bool startThrow(float push_s, const sf::math::Vec3& vel_ned, const sf::math::Vec3& att_ned,
+                    const sf::math::Vec3& rate_frd);
+
+    /// True while the craft is held at rest by a completed `hold` (a throw may start).
+    /// 完了した `hold` で機体が静止保持されている間 true（投げを開始できる）。
+    bool heldAtRest() const;
+
     /// Per-motor duty [0,1] that produces hover thrust (mg/4) at motor STEADY STATE
     /// (R_out model, 2026-10-30): the duty D such that dutyToThrust(D) = mg/4, found by
     /// bisection (the steady-state thrust increases monotonically with D), at the current
@@ -600,6 +635,32 @@ private:
     /// substep() を置き換える（動力学積分なし）。
     void handlingSubstep(float h);
 
+    /// One substep of the `hold` trajectory: smootherstep lift to the hold pose, then stay.
+    /// `hold` 軌道の 1 substep: 保持姿勢への smootherstep の持上げ、その後静止。
+    void holdSubstep(float h);
+
+    /// One substep of the `throw` push; at its end release the craft to the dynamics.
+    /// `throw` の押しの 1 substep。終わりで機体を動力学へ放す。
+    void pushSubstep(float h);
+
+    /// Release at the end of a push: give the rigid body the release velocity / body rate
+    /// and end the kinematic override. 押しの終わりの解放: 剛体に離す速度・機体角速度を与え、
+    /// キネマティック上書きを終える。
+    void releaseThrow();
+
+    /// Write a pose / velocity (NED, body FRD) into the MuJoCo free joint (qpos/qvel + mj_forward).
+    /// 姿勢・速度（NED、機体 FRD）を MuJoCo のフリージョイントへ書込む（qpos/qvel＋mj_forward）。
+    void setBodyState(const sf::math::Vec3& pos_ned, const sf::math::Vec3& vel_ned,
+                      const sf::math::Quat& q_nb, const sf::math::Vec3& omega_frd);
+
+    /// Write a prescribed kinematic state into MuJoCo (qpos/qvel + mj_forward), store the
+    /// analytic IMU (specific force of acc_ned, gyro omega_frd) and advance the noise clock.
+    /// 規定キネマティック状態を MuJoCo に書込み（qpos/qvel＋mj_forward）、解析 IMU（acc_ned の
+    /// 加速度計測定値、ジャイロ omega_frd）を保存し、ノイズ時計を進める。
+    void writeHandState(const sf::math::Vec3& pos_ned, const sf::math::Vec3& vel_ned,
+                        const sf::math::Vec3& acc_ned, const sf::math::Quat& q_nb,
+                        const sf::math::Vec3& omega_frd, float h);
+
     /// Equivalent output resistance R_out(D) [Ω] of the drive circuit: linear
     /// interpolation of sils_params::plant::ROUT_OHM in duty D. D is clamped to
     /// [0.01, 1.0] here; callers handle D < 0.01 (no drive, I_m = 0) before calling.
@@ -687,6 +748,18 @@ private:
     sf::math::Vec3  handle_rv_flip_frd_{};  ///< right-to-level rot-vec (FRD, θ·n̂)
     sf::math::Vec3  handle_accel_frd_{0.0f, 0.0f, -9.81f};  ///< analytic specific force FRD
     sf::math::Vec3  handle_gyro_frd_{};  ///< analytic body angular rate FRD
+
+    // What the hand does while handling_active_: the `handle` maneuver, a `hold`, or a `throw` push.
+    // handling_active_ 中に手がしていること: `handle` 動作、`hold`、`throw` の押し。
+    enum class HandMode { Place, Hold, Push };
+    HandMode hand_mode_ = HandMode::Place;
+    float hand_phase_s_ = 0.0f;           ///< hold lift / throw push duration [s]
+    sf::math::Vec3 hand_p0_ned_{};        ///< phase start position NED [m]
+    sf::math::Vec3 hand_p1_ned_{};        ///< hold target position NED [m]
+    sf::math::Quat hand_q0_nb_{};         ///< phase start attitude (body→NED)
+    sf::math::Vec3 hand_rv_frd_{};        ///< phase attitude change as a body rot-vec (FRD, θ·n̂)
+    sf::math::Vec3 throw_vel_ned_{};      ///< release velocity NED [m/s]
+    sf::math::Vec3 throw_rate_frd_{};     ///< release body angular rate FRD [rad/s]
 
     int body_id_  = -1;
     int accel_sid_ = -1, gyro_sid_ = -1, quat_sid_ = -1, pos_sid_ = -1, vel_sid_ = -1;

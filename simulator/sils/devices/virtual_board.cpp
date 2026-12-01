@@ -484,6 +484,23 @@ void sils_board_handle_place(float carry_alt_m, float place_x_ned, float place_y
     g_plant->startHandling(carry_alt_m, place_x_ned, place_y_ned, lift_s, carry_s, place_s);
 }
 
+void sils_board_hold(float alt_m, float x_ned, float y_ned, float lift_s,
+                     float roll_rad, float pitch_rad, float yaw_rad)
+{
+    if (g_plant == nullptr) return;
+    // NED z of a height alt_m up is −alt_m (as startHandling's carry_alt). / 高さ alt_m の NED z は −alt_m。
+    g_plant->startHold({x_ned, y_ned, -alt_m}, {roll_rad, pitch_rad, yaw_rad}, lift_s);
+}
+
+int sils_board_throw(float push_s, float vx_ned, float vy_ned, float vz_ned,
+                     float roll_rad, float pitch_rad, float yaw_rad,
+                     float p_rad_s, float q_rad_s, float r_rad_s)
+{
+    if (g_plant == nullptr) return 0;
+    return g_plant->startThrow(push_s, {vx_ned, vy_ned, vz_ned}, {roll_rad, pitch_rad, yaw_rad},
+                               {p_rad_s, q_rad_s, r_rad_s}) ? 1 : 0;
+}
+
 int sils_board_spi_transfer(int cs, const uint8_t* tx, uint8_t* rx, size_t nbytes)
 {
     // BMI270 is on CS GPIO46 (sf_board); PMW3901 optical flow is on CS GPIO12.

@@ -46,7 +46,7 @@ extern "C" void sils_scenario_register_api_inject(void (*fn)(const char*))
     g_api_inject_fn = fn;
 }
 
-enum class Channel { Rc, RcRamp, Key, Btn, Wind, Fault, Bias, Handle, Api, Cli, TofSilent, TofInvalid, TofDeadZone, TofOffline, Param, Battery, Baro };
+enum class Channel { Rc, RcRamp, Key, Btn, Wind, Fault, Bias, Handle, Api, Cli, TofSilent, TofInvalid, TofDeadZone, TofOffline, Param, Battery, Baro, Hold, Throw };
 
 // Which injector an "rc"-family event uses: the paired transmitter (rc), a
 // different non-paired one exercised AFTER bind (rc_foreign — crosstalk test), or
@@ -131,6 +131,25 @@ struct Event {
     float handle_carry_alt = 0.40f;
     float handle_place_x = 0.0f, handle_place_y = 0.0f;
     int   handle_lift_ms = 1500, handle_carry_ms = 1500, handle_place_ms = 1500;
+
+    // hold: target height [m up], x/y [NED m], lift duration [ms] and attitude roll/pitch/yaw [deg]
+    // (ZYX Euler, body FRD → NED; yaw relative to the heading at the event; 0 0 0 = level, same heading).
+    // throw angles likewise (yaw relative to the held heading).
+    // hold: 目標の高さ[上方 m]、x/y[NED m]、持上げの所要時間[ms]と姿勢 roll/pitch/yaw[deg]
+    // （ZYX オイラー、機体 FRD → NED。yaw は事象時の方位からの相対。0 0 0 = 水平・方位そのまま）。
+    // throw の角度も同様（yaw は保持中の方位からの相対）。
+    float hold_alt = 0.0f, hold_x = 0.0f, hold_y = 0.0f;
+    int   hold_lift_ms = 0;
+    float hold_att_deg[3] = {0.0f, 0.0f, 0.0f};
+
+    // throw: push duration [ms], release velocity [m/s, NED], release attitude [deg, ZYX Euler]
+    // and release body rate p/q/r [deg/s, body FRD].
+    // throw: 押しの所要時間[ms]、離す速度[m/s、NED]、離す姿勢[deg、ZYX オイラー]、離す機体角速度
+    // p/q/r[deg/s、機体 FRD]。
+    int   throw_push_ms = 0;
+    float throw_vel[3] = {0.0f, 0.0f, 0.0f};
+    float throw_att_deg[3] = {0.0f, 0.0f, 0.0f};
+    float throw_rate_dps[3] = {0.0f, 0.0f, 0.0f};
 
     // btn (still deferred): keep raw args for the warn note.
     // btn（未実装）: warn 用に生引数を保持。
@@ -414,9 +433,88 @@ int parseHandleChannel(const std::string& ch, std::istringstream& iss, Event& e,
     return 1;
 }
 
+// Largest |angle| [deg] accepted for a `hold` / `throw` Euler angle (one full half-turn).
+// `hold` / `throw` のオイラー角として受け付ける最大 |角度|[deg]（半回転）。
+constexpr float kMaxEulerDeg = 180.0f;
+constexpr float kDegToRad = 3.14159265358979f / 180.0f;   // [rad/deg]
+
+// True when every one of the n angles [deg] is within ±kMaxEulerDeg.
+// n 個の角度[deg]がすべて ±kMaxEulerDeg 以内なら true。
+bool eulerInRange(const float* deg, int n)
+{
+    for (int i = 0; i < n; ++i) {
+        if (deg[i] < -kMaxEulerDeg || deg[i] > kMaxEulerDeg) return false;
+    }
+    return true;
+}
+
+// The last `hold` that no later `throw` / `handle` ended, or nullptr (the craft is not held).
+// 後の `throw` / `handle` で終わっていない最後の `hold`。無ければ nullptr（機体は保持されていない）。
+const Event* openHoldEvent()
+{
+    for (auto it = g_events.rbegin(); it != g_events.rend(); ++it) {
+        if (it->ch == Channel::Hold) return &*it;
+        if (it->ch == Channel::Throw || it->ch == Channel::Handle) return nullptr;
+    }
+    return nullptr;
+}
+
+// Parse `hold <alt_m> <x_m> <y_m> <lift_ms> [<roll_deg> <pitch_deg> <yaw_deg>]` (return as parseTofChannel()).
+// `hold …` を解釈する（戻り値は parseTofChannel() と同じ）。
+int parseHoldArgs(std::istringstream& iss, Event& e, const char* path, int lineno)
+{
+    e.ch = Channel::Hold;
+    if (!(iss >> e.hold_alt >> e.hold_x >> e.hold_y >> e.hold_lift_ms)) {
+        err(path, lineno, "hold needs <alt_m> <x_m> <y_m> <lift_ms> [<roll_deg> <pitch_deg> <yaw_deg>]");
+        return -1;
+    }
+    float att[3];
+    if (iss >> att[0]) {
+        if (!(iss >> att[1] >> att[2])) {
+            err(path, lineno, "hold attitude needs all three of <roll_deg> <pitch_deg> <yaw_deg>"); return -1;
+        }
+        for (int i = 0; i < 3; ++i) e.hold_att_deg[i] = att[i];
+    }
+    std::string extra;
+    if (iss >> extra) { err(path, lineno, "hold: unexpected argument '" + extra + "'"); return -1; }
+    if (e.hold_alt <= 0.0f) { err(path, lineno, "hold <alt_m> must be > 0"); return -1; }
+    if (e.hold_lift_ms <= 0) { err(path, lineno, "hold <lift_ms> must be > 0"); return -1; }
+    if (!eulerInRange(e.hold_att_deg, 3)) {
+        err(path, lineno, "hold roll/pitch/yaw must be within +-180 deg"); return -1;
+    }
+    return 1;
+}
+
+// Parse `throw <push_ms> <vx> <vy> <vz> <roll_deg> <pitch_deg> <yaw_deg> <p_dps> <q_dps> <r_dps>`
+// (return as parseTofChannel()). Only valid after a `hold` whose lift has finished.
+// `throw …` を解釈する（戻り値は parseTofChannel() と同じ）。持上げが終わった `hold` の後でのみ有効。
+int parseThrowArgs(std::istringstream& iss, Event& e, const char* path, int lineno)
+{
+    e.ch = Channel::Throw;
+    if (!(iss >> e.throw_push_ms >> e.throw_vel[0] >> e.throw_vel[1] >> e.throw_vel[2]
+              >> e.throw_att_deg[0] >> e.throw_att_deg[1] >> e.throw_att_deg[2]
+              >> e.throw_rate_dps[0] >> e.throw_rate_dps[1] >> e.throw_rate_dps[2])) {
+        err(path, lineno, "throw needs <push_ms> <vx> <vy> <vz> <roll_deg> <pitch_deg> <yaw_deg> "
+                          "<p_dps> <q_dps> <r_dps>");
+        return -1;
+    }
+    std::string extra;
+    if (iss >> extra) { err(path, lineno, "throw: unexpected argument '" + extra + "'"); return -1; }
+    if (e.throw_push_ms <= 0) { err(path, lineno, "throw <push_ms> must be > 0"); return -1; }
+    if (!eulerInRange(e.throw_att_deg, 3)) {
+        err(path, lineno, "throw roll/pitch/yaw must be within +-180 deg"); return -1;
+    }
+    const Event* hold = openHoldEvent();
+    if (hold == nullptr) { err(path, lineno, "throw is only valid while held (needs an earlier `hold`)"); return -1; }
+    if (e.at_us < hold->at_us + (int64_t)hold->hold_lift_ms * 1000) {
+        err(path, lineno, "throw starts before the `hold` lift has finished"); return -1;
+    }
+    return 1;
+}
+
 // Parse the channels beyond rc / key / api / wind / fault / bias / btn: the downward-ToF fault injection,
-// `param` and `handle`. Return value as parseTofChannel().
-// rc / key / api / wind / fault / bias / btn の他のチャネルを解釈する: 下向き ToF の故障注入、`param`、`handle`。
+// `param`, `handle`, `hold` and `throw`. Return value as parseTofChannel().
+// rc / key / api / wind / fault / bias / btn の他のチャネルを解釈する: 下向き ToF の故障注入、`param`、`handle`、`hold`、`throw`。
 // 戻り値は parseTofChannel() と同じ。
 int parseExtraChannel(const std::string& ch, std::istringstream& iss, Event& e, const char* path, int lineno)
 {
@@ -428,7 +526,11 @@ int parseExtraChannel(const std::string& ch, std::istringstream& iss, Event& e, 
     if (result != 0) return result;
     result = parseBaroChannel(ch, iss, e, path, lineno);
     if (result != 0) return result;
-    return parseHandleChannel(ch, iss, e, path, lineno);
+    result = parseHandleChannel(ch, iss, e, path, lineno);
+    if (result != 0) return result;
+    if (ch == "hold")  return parseHoldArgs(iss, e, path, lineno);
+    if (ch == "throw") return parseThrowArgs(iss, e, path, lineno);
+    return 0;
 }
 
 // Apply a downward-ToF fault-injection event (tof_silent, tof_invalid, tof_deadzone, tof_offline).
@@ -526,6 +628,37 @@ void applyHandleEvent(const Event& e)
     sils_emu_record_note("handle", note);
 }
 
+// Apply a `hold` event: a hand lifts the craft to the hold pose and keeps it there (Plant::startHold()).
+// `hold` の事象を適用する: 手が機体を保持姿勢へ持ち上げ、そこで保つ（Plant::startHold()）。
+void applyHoldEvent(const Event& e)
+{
+    const float* att = e.hold_att_deg;
+    sils_board_hold(e.hold_alt, e.hold_x, e.hold_y, e.hold_lift_ms * 1e-3f,
+                    att[0] * kDegToRad, att[1] * kDegToRad, att[2] * kDegToRad);
+    char note[128];
+    std::snprintf(note, sizeof(note), "hold alt=%.2fm at=(%.2f,%.2f) lift=%dms att=(%.1f,%.1f,%.1f)deg",
+                  e.hold_alt, e.hold_x, e.hold_y, e.hold_lift_ms, att[0], att[1], att[2]);
+    sils_emu_record_note("hold", note);
+}
+
+// Apply a `throw` event: push from the hold to the release state and let go (Plant::startThrow()).
+// `throw` の事象を適用する: 保持から離す状態まで押して手を離す（Plant::startThrow()）。
+void applyThrowEvent(const Event& e)
+{
+    const float* v = e.throw_vel;
+    const float* att = e.throw_att_deg;
+    const float* rate = e.throw_rate_dps;
+    const int ok = sils_board_throw(e.throw_push_ms * 1e-3f, v[0], v[1], v[2],
+                                    att[0] * kDegToRad, att[1] * kDegToRad, att[2] * kDegToRad,
+                                    rate[0] * kDegToRad, rate[1] * kDegToRad, rate[2] * kDegToRad);
+    char note[160];
+    std::snprintf(note, sizeof(note),
+                  "throw push=%dms v=(%.2f,%.2f,%.2f)m/s att=(%.1f,%.1f,%.1f)deg pqr=(%.1f,%.1f,%.1f)dps%s",
+                  e.throw_push_ms, v[0], v[1], v[2], att[0], att[1], att[2], rate[0], rate[1], rate[2],
+                  ok ? "" : " REJECTED (not held at rest)");
+    sils_emu_record_note("throw", note);
+}
+
 // Apply a `battery` event: hold the Plant's battery terminal voltage, or release it.
 // `battery` の事象を適用する: Plant の電池端子電圧を保つ、または解く。
 void applyBatteryEvent(const Event& e)
@@ -561,6 +694,8 @@ void applyExtraEvent(const Event& e)
         case Channel::TofOffline:     applyTofEvent(e);    break;
         case Channel::Param:       applyParamEvent(e);  break;
         case Channel::Handle:      applyHandleEvent(e); break;
+        case Channel::Hold:        applyHoldEvent(e);   break;
+        case Channel::Throw:       applyThrowEvent(e);  break;
         case Channel::Battery:     applyBatteryEvent(e); break;
         case Channel::Baro:        applyBaroEvent(e);   break;
         default:                   break;
@@ -973,7 +1108,9 @@ void sils_scenario_driver_task(void* /*arg*/)
             case Channel::Battery:
             case Channel::Baro:
             case Channel::Handle:
-                applyExtraEvent(e);   // ToF fault injection, param, handle / ToF の故障注入、param、handle
+            case Channel::Hold:
+            case Channel::Throw:
+                applyExtraEvent(e);   // ToF fault injection, param, handle, hold, throw / ToF の故障注入、param、handle、hold、throw
                 break;
             case Channel::Btn:
                 if (!warned_deferred) {

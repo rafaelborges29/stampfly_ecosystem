@@ -1,0 +1,20 @@
+# throw_catch_basic.expect — a gentle hand throw is caught by the policy and handed over to FLYING.
+# Measured (seed 12345, noise off): THROW_READY at 6.02 s, release detected at 8.66 s (60 ms after the
+# 8.60 s release), FLYING at 9.32 s; lowest point 0.57 m, tilt peak 24 deg at 8.85 s, then a hover
+# at 0.57-0.78 m with tilt <= 3.1 deg.
+# throw_catch_basic.expect — やさしい手投げを方策が捕まえ FLYING へ引き継ぐ。
+# 実測（seed 12345、ノイズ無し）: 6.02 s に THROW_READY、8.66 s に離しを検出（8.60 s の離しから 60 ms）、
+# 9.32 s に FLYING。最低点 0.57 m、傾きの山 24 deg（8.85 s）、その後 0.57〜0.78 m でホバー、傾き 3.1 deg 以下。
+exit 0
+log_contains any "ApiTask: reply: ok"                               # `command` / `throw` accepted
+log_contains any "Transition: IDLE_GROUND → THROW_READY"            # armed on the floor, motors off
+log_contains any "Transition: THROW_READY → THROW_CATCH"            # release detected (free fall)
+log_contains any "Transition: THROW_CATCH → FLYING"                 # caught and handed over
+log_absent  any "Transition: THROW_CATCH → IDLE_GROUND"             # no crash / disarm during the catch
+order "Transition: IDLE_GROUND → THROW_READY" "Transition: THROW_READY → THROW_CATCH"
+order "Transition: THROW_READY → THROW_CATCH" "Transition: THROW_CATCH → FLYING"
+metric alt_mean > 0.98 in 7.6 8.4     # held at 1.0 m / 1.0 m に保持
+metric alt_min > 0.40 in 8.6 14.6     # caught well above the floor (measured 0.57 m) / 床よりずっと上で捕まえる
+metric tilt_max < 40.0 in 8.6 9.4     # catch transient (measured 24 deg) / 捕獲の過渡
+metric tilt_max < 6.0 in 10.0 14.6    # level hover after the hand-over (measured 3.1 deg) / 引継ぎ後は水平ホバー
+metric alt_max < 1.0 in 10.0 14.6     # no climb-away (measured 0.78 m) / 上昇し続けない

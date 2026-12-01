@@ -1,0 +1,17 @@
+# throw_free_fall_smoke.scn — smoke test of the `hold` and `throw` hand events
+# `hold` と `throw`（手の事象）のスモークテスト
+#
+# The craft boots at rest, a hand lifts it to 1.0 m and holds it still, then throws it
+# (100 ms push to 1.0 m/s north and 0.5 m/s up — NED vz = -0.5 — rolled 20 deg, released
+# with a 90 deg/s yaw rate). It is never armed, so after the release it falls freely to the
+# floor: the accelerometer reads ~0 g in the fall and > 2 g during the push.
+# 機体は静止で起動し、手が 1.0 m へ持ち上げて静止保持し、投げる（100 ms の押しで北へ 1.0 m/s・
+# 上へ 0.5 m/s ― NED vz = -0.5 ―、roll 20 deg、ヨー 90 deg/s で離す）。ARM しないので、離した後は
+# 床まで自由落下する: 加速度計は落下中 ~0 g、押しの間 2 g 超を読む。
+#
+#  <t>  ch     args
+   0    rc     2048  2048   2048    2048  0     6000      50   # A: boot at rest, disarmed (calibration) / 静止で起動、DISARM（校正）
+   +    hold   1.0   0.0    0.0     1000                       # B: lift to 1.0 m over 1.0 s, level / 1.0 s で 1.0 m へ水平に持ち上げ
+   +    rc     2048  2048   2048    2048  0     2000      50   # C: lift (6.0-7.0 s) then held still (7.0-8.0 s) / 持上げ後に静止保持
+   +    throw  100   1.0    0.0    -0.5   20 0 0   0 0 90       # D: push 8.0-8.1 s, then released / 押して 8.1 s に離す
+   +    rc     2048  2048   2048    2048  0     1600      50   # E: free fall to the floor and settle (until 9.6 s) / 床まで自由落下し静止

@@ -1,0 +1,22 @@
+# throw_catch_basic.scn — hand throw caught by the learned policy (THROW_READY → THROW_CATCH → FLYING)
+# 手投げを学習方策が捕まえる（THROW_READY → THROW_CATCH → FLYING）
+#
+# The craft boots at rest; the Tello API `command` + `throw` arm it into THROW_READY on the floor
+# (motors off). A hand lifts it to 1.0 m and holds it, then throws it gently: 0.5 m/s forward
+# (the SILS craft rests nose east, so forward = NED +y), 0.3 m/s up (NED vz = -0.3), 15 deg pitch,
+# 30 deg/s yaw spin. The release detector (|specific force| < 0.3 g for 50 ms) enters THROW_CATCH,
+# the policy flies, and the hand-over goes to FLYING (POS_HOLD).
+# 機体は静止で起動し、Tello API の `command` + `throw` で床の上で THROW_READY（ARM、モータ停止）に入る。
+# 手が 1.0 m へ持ち上げて保持し、やさしく投げる: 前へ 0.5 m/s（SILS の機体は機首東で静止するので前 =
+# NED +y）、上へ 0.3 m/s（NED vz = -0.3）、pitch 15 deg、ヨー 30 deg/s。離しの検出（|加速度計測定値|
+# < 0.3 g が 50 ms）で THROW_CATCH に入り、方策が飛ばし、FLYING（POS_HOLD）へ引き継ぐ。
+#
+#  <t>  ch     args
+   0    rc     2048  2048   2048    2048  0     6000      50   # A: boot at rest, disarmed (calibration) / 静止で起動（校正）
+   +    api    "command"                                       # enter SDK mode / SDK モードへ
+   +    api    "throw"                                         # arm into THROW_READY on the floor / 床で THROW_READY へ
+   +    rc     2048  2048   2048    2048  0     500       50   # B: settle in THROW_READY (6.0-6.5 s) / THROW_READY で待つ
+   +    hold   1.0   0.0    0.0     1000                       # C: lift to 1.0 m over 1.0 s / 1.0 s で 1.0 m へ持ち上げ
+   +    rc     2048  2048   2048    2048  0     2000      50   # C: lift (6.5-7.5 s) then held (7.5-8.5 s) / 持上げ後に保持
+   +    throw  100   0.0    0.5    -0.3   0 15 0   0 0 30       # D: push 8.5-8.6 s, release / 押して 8.6 s に離す
+   +    rc     2048  2048   2048    2048  0     6000      50   # E: catch and hover (until 14.6 s) / 捕まえてホバー

@@ -146,6 +146,27 @@ int sils_board_set_baro(const char* key, float value);
 void sils_board_handle_place(float carry_alt_m, float place_x_ned, float place_y_ned,
                             float lift_s, float carry_s, float place_s);
 
+// Scenario `hold` → Plant::startHold(): a hand lifts the craft to (x_ned, y_ned) [NED m] at
+// alt_m [m up] with the attitude roll/pitch/yaw [rad, ZYX Euler of body FRD → NED; yaw relative to the
+// current heading] over lift_s
+// [s], then keeps it there (kinematic, thrust ignored) until `throw`. No-op until a Plant is attached.
+// シナリオ `hold` → Plant::startHold(): 手が機体を (x_ned, y_ned)[NED m]・高さ alt_m[上方 m] へ、
+// 姿勢 roll/pitch/yaw[rad、機体 FRD→NED の ZYX オイラー。yaw は現在の方位からの相対] で lift_s[s] かけて持ち上げ、`throw` まで
+// 保持する（キネマティック、推力は無視）。Plant 未接続なら no-op。
+void sils_board_hold(float alt_m, float x_ned, float y_ned, float lift_s,
+                     float roll_rad, float pitch_rad, float yaw_rad);
+
+// Scenario `throw` → Plant::startThrow(): push for push_s [s] from rest to the release velocity
+// (vx, vy, vz) [m/s, NED] and attitude roll/pitch/yaw [rad, ZYX Euler], then release with the
+// body rate (p, q, r) [rad/s, body FRD]. Returns 1 when accepted, 0 when the craft is not held
+// at rest by a completed `hold` (or no Plant is attached).
+// シナリオ `throw` → Plant::startThrow(): push_s[s] で静止から離す速度 (vx, vy, vz)[m/s、NED] と
+// 姿勢 roll/pitch/yaw[rad、ZYX オイラー] まで押し、機体角速度 (p, q, r)[rad/s、機体 FRD] で離す。
+// 受理で 1、完了した `hold` で静止保持されていない（または Plant 未接続）なら 0。
+int sils_board_throw(float push_s, float vx_ned, float vy_ned, float vz_ned,
+                     float roll_rad, float pitch_rad, float yaw_rad,
+                     float p_rad_s, float q_rad_s, float r_rad_s);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

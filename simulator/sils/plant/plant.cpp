@@ -41,6 +41,28 @@ inline float smoothstep(float u)   { return ((6.0f * u - 15.0f) * u + 10.0f) * u
 inline float smoothstep_d1(float u){ return 30.0f * u * u * (u - 1.0f) * (u - 1.0f); }
 inline float smoothstep_d2(float u){ return 60.0f * u * (2.0f * u - 3.0f) * u + 60.0f * u; }
 
+// Integral of the smootherstep from 0 to u: ∫S = u⁶ − 3u⁵ + 2.5u⁴ (= 0.5 at u = 1). A velocity
+// v·S(u) moves the body by v·T·∫S over a phase of length T (the `throw` push).
+// smootherstep の 0〜u の積分: ∫S = u⁶ − 3u⁵ + 2.5u⁴（u = 1 で 0.5）。速度 v·S(u) は長さ T の相で
+// 機体を v·T·∫S だけ動かす（`throw` の押し）。
+inline float smoothstep_int(float u){ return ((u - 3.0f) * u + 2.5f) * u * u * u * u; }
+
+// Attitude (body FRD → NED) from ZYX Euler angles [rad] (x = roll, y = pitch, z = yaw):
+// q = q_yaw ⊗ q_pitch ⊗ q_roll — the inverse of Quat::to_euler().
+// ZYX オイラー角[rad]（x = roll、y = pitch、z = yaw）からの姿勢（機体 FRD → NED）:
+// q = q_yaw ⊗ q_pitch ⊗ q_roll ― Quat::to_euler() の逆。
+inline Quat quat_from_euler(const Vec3& e)
+{
+    const Quat q_roll  = Quat::from_rotvec({e.x, 0.0f, 0.0f});
+    const Quat q_pitch = Quat::from_rotvec({0.0f, e.y, 0.0f});
+    const Quat q_yaw   = Quat::from_rotvec({0.0f, 0.0f, e.z});
+    return q_yaw * q_pitch * q_roll;
+}
+
+// Shortest hand phase [s] (a zero duration would divide by zero in the smootherstep).
+// 手の相の最短時間[s]（所要時間ゼロは smootherstep でゼロ除算になる）。
+constexpr float kMinHandPhaseS = 1e-3f;
+
 // Rotation vector (axis·angle, [rad]) of a unit quaternion — the inverse of
 // Quat::from_rotvec. Shortest-path: a negative scalar part is flipped so the angle is in
 // [0,π]. Returns 0 for the identity. 単位クォータニオンの回転ベクトル（axis·angle[rad]）—
@@ -53,6 +75,15 @@ inline Vec3 rotvec_of(Quat q)
     const float angle = 2.0f * std::atan2(vn, q.w);                      // ∈ [0,π]
     const float s = angle / vn;
     return {q.x * s, q.y * s, q.z * s};
+}
+
+// Target attitude of a `hold` / `throw`: roll and pitch absolute, yaw relative to the heading of
+// q_now (yaw 0 keeps the current heading — the SILS craft rests with its nose east, yaw 90°).
+// `hold` / `throw` の目標姿勢: roll・pitch は絶対、yaw は q_now の方位からの相対（yaw 0 で現在の
+// 方位を保つ ― SILS の機体は機首東・yaw 90° で静止する）。
+inline Quat hand_target_attitude(const Quat& q_now, const Vec3& att)
+{
+    return quat_from_euler({att.x, att.y, q_now.to_euler().z + att.z});
 }
 
 }  // namespace
@@ -222,7 +253,46 @@ void Plant::startHandling(float carry_alt_m, float place_x_ned, float place_y_ne
     handle_carry_s_ = carry_s > 1e-3f ? carry_s : 1e-3f;
     handle_place_s_ = place_s > 1e-3f ? place_s : 1e-3f;
     handle_t_ = 0.0f;
+    hand_mode_ = HandMode::Place;
     handling_active_ = true;
+}
+
+// -----------------------------------------------------------------------------
+// startHold / startThrow — arm the `hold` and `throw` hand trajectories (see plant.hpp).
+// startHold / startThrow — `hold` と `throw` の手の軌道を起動する（plant.hpp 参照）。
+// -----------------------------------------------------------------------------
+void Plant::startHold(const Vec3& pos_ned, const Vec3& att_ned, float lift_s)
+{
+    const Truth t = truth();                       // lift from wherever the craft is
+    hand_p0_ned_  = t.pos_ned;
+    hand_p1_ned_  = pos_ned;
+    hand_q0_nb_   = t.q_nb;
+    // Body rot-vec r with q0 ⊗ from_rotvec(r) = q_target. / q0 ⊗ from_rotvec(r) = 目標 となる r。
+    hand_rv_frd_  = rotvec_of(t.q_nb.conj() * hand_target_attitude(t.q_nb, att_ned));
+    hand_phase_s_ = lift_s > kMinHandPhaseS ? lift_s : kMinHandPhaseS;
+    handle_t_ = 0.0f;
+    hand_mode_ = HandMode::Hold;
+    handling_active_ = true;
+}
+
+bool Plant::heldAtRest() const
+{
+    return handling_active_ && hand_mode_ == HandMode::Hold && handle_t_ >= hand_phase_s_;
+}
+
+bool Plant::startThrow(float push_s, const Vec3& vel_ned, const Vec3& att_ned, const Vec3& rate_frd)
+{
+    if (!heldAtRest()) return false;
+    const Truth t = truth();                       // the exact held pose / 保持している正確な姿勢
+    hand_p0_ned_  = t.pos_ned;
+    hand_q0_nb_   = t.q_nb;
+    hand_rv_frd_  = rotvec_of(t.q_nb.conj() * hand_target_attitude(t.q_nb, att_ned));
+    hand_phase_s_ = push_s > kMinHandPhaseS ? push_s : kMinHandPhaseS;
+    throw_vel_ned_  = vel_ned;
+    throw_rate_frd_ = rate_frd;
+    handle_t_ = 0.0f;
+    hand_mode_ = HandMode::Push;
+    return true;
 }
 
 // -----------------------------------------------------------------------------
@@ -237,6 +307,8 @@ void Plant::startHandling(float carry_alt_m, float place_x_ned, float place_y_ne
 // -----------------------------------------------------------------------------
 void Plant::handlingSubstep(float h)
 {
+    if (hand_mode_ == HandMode::Hold) { holdSubstep(h); return; }
+    if (hand_mode_ == HandMode::Push) { pushSubstep(h); return; }
     const float t      = handle_t_;
     const float total  = handle_lift_s_ + handle_carry_s_ + handle_place_s_;
     const float t_flip = handle_lift_s_ + handle_carry_s_;   // righting spans lift+carry
@@ -292,28 +364,9 @@ void Plant::handlingSubstep(float h)
     q_nb.normalize();
     Vec3 omega_frd = handle_rv_flip_frd_ * sigma_dot;
 
-    // --- Write the prescribed kinematic state into MuJoCo, refresh the sensors ----------
-    // --- 規定キネマティック状態を MuJoCo に書込み、センサを更新 ---
-    Vec3 pos_enu = frames::ned_to_enu(pos);
-    Vec3 vel_enu = frames::ned_to_enu(vel);
-    Vec3 omega_flu = frames::frd_to_flu(omega_frd);   // MuJoCo free-joint ω is body FLU
-    Quat q_mj = frames::qnb_to_mujoco_quat(q_nb);
-    d_->qpos[0] = pos_enu.x; d_->qpos[1] = pos_enu.y; d_->qpos[2] = pos_enu.z;
-    d_->qpos[3] = q_mj.w;    d_->qpos[4] = q_mj.x;    d_->qpos[5] = q_mj.y; d_->qpos[6] = q_mj.z;
-    d_->qvel[0] = vel_enu.x; d_->qvel[1] = vel_enu.y; d_->qvel[2] = vel_enu.z;
-    d_->qvel[3] = omega_flu.x; d_->qvel[4] = omega_flu.y; d_->qvel[5] = omega_flu.z;
-    mj_forward(m_, d_);
-
-    // --- Analytic IMU: specific force from the trajectory's acceleration + gyro ----------
-    // accel_body_frd(a,q) = q.inv_rotate(a − g_ned): at rest (a=0, level) → [0,0,−9.81].
-    // --- 解析 IMU: 軌道の加速度から加速度計測定値＋ジャイロ ---
-    handle_accel_frd_ = frames::accel_body_frd(acc, q_nb);
-    handle_gyro_frd_  = omega_frd;
-
-    // Advance the noise clock (motors off while handled) so the seeded model stays in
-    // step; no-op when noise is disabled. ノイズ時計を進める（手持ち中モータ停止）。無効時 no-op。
-    noise_.setThrottle(0.0f);
-    noise_.advance(h);
+    // --- Write the prescribed kinematic state into MuJoCo + the analytic IMU ----------
+    // --- 規定キネマティック状態を MuJoCo に書込み、解析 IMU を保存 ---
+    writeHandState(pos, vel, acc, q_nb, omega_frd, h);
 
     handle_t_ += h;
     if (handle_t_ >= total) {
@@ -331,6 +384,103 @@ void Plant::handlingSubstep(float h)
         handle_gyro_frd_  = {0.0f, 0.0f, 0.0f};
         handling_active_ = false;
     }
+}
+
+// -----------------------------------------------------------------------------
+// setBodyState — write a pose and velocity (NED / body FRD) into the MuJoCo free joint (ENU /
+// body FLU); mj_forward refreshes the sensors. writeHandState — the same plus the analytic IMU
+// of the prescribed motion and one noise-clock step.
+// setBodyState — 姿勢と速度（NED / 機体 FRD）を MuJoCo のフリージョイント（ENU / 機体 FLU）へ書込む。
+// mj_forward がセンサを更新する。writeHandState — それに加え規定運動の解析 IMU を保存しノイズ時計を 1 回進める。
+// -----------------------------------------------------------------------------
+void Plant::setBodyState(const Vec3& pos_ned, const Vec3& vel_ned, const Quat& q_nb, const Vec3& omega_frd)
+{
+    Vec3 pos_enu = frames::ned_to_enu(pos_ned);
+    Vec3 vel_enu = frames::ned_to_enu(vel_ned);
+    Vec3 omega_flu = frames::frd_to_flu(omega_frd);   // MuJoCo free-joint ω is body FLU
+    Quat q_mj = frames::qnb_to_mujoco_quat(q_nb);
+    d_->qpos[0] = pos_enu.x; d_->qpos[1] = pos_enu.y; d_->qpos[2] = pos_enu.z;
+    d_->qpos[3] = q_mj.w;    d_->qpos[4] = q_mj.x;    d_->qpos[5] = q_mj.y; d_->qpos[6] = q_mj.z;
+    d_->qvel[0] = vel_enu.x; d_->qvel[1] = vel_enu.y; d_->qvel[2] = vel_enu.z;
+    d_->qvel[3] = omega_flu.x; d_->qvel[4] = omega_flu.y; d_->qvel[5] = omega_flu.z;
+    mj_forward(m_, d_);
+}
+
+void Plant::writeHandState(const Vec3& pos_ned, const Vec3& vel_ned, const Vec3& acc_ned,
+                           const Quat& q_nb, const Vec3& omega_frd, float h)
+{
+    setBodyState(pos_ned, vel_ned, q_nb, omega_frd);
+
+    // Analytic IMU: accel_body_frd(a,q) = q.inv_rotate(a − g_ned): at rest (a=0, level) → [0,0,−9.81].
+    // 解析 IMU: accel_body_frd(a,q) = q.inv_rotate(a − g_ned)。静止（a=0、水平）で [0,0,−9.81]。
+    handle_accel_frd_ = frames::accel_body_frd(acc_ned, q_nb);
+    handle_gyro_frd_  = omega_frd;
+
+    // Advance the noise clock (motors off while handled) so the seeded model stays in
+    // step; no-op when noise is disabled. ノイズ時計を進める（手持ち中モータ停止）。無効時 no-op。
+    noise_.setThrottle(0.0f);
+    noise_.advance(h);
+}
+
+// -----------------------------------------------------------------------------
+// holdSubstep — `hold`: one smootherstep from the start pose to the hold pose (position and a
+// body-frame SLERP of the attitude), then the same pose at zero velocity until a throw.
+// holdSubstep — `hold`: 開始姿勢から保持姿勢への smootherstep 1 相（位置と姿勢の機体座標 SLERP）、
+// その後は投げまで同じ姿勢で速度ゼロ。
+// -----------------------------------------------------------------------------
+void Plant::holdSubstep(float h)
+{
+    const float T = hand_phase_s_;
+    const float u = handle_t_ < T ? handle_t_ / T : 1.0f;   // S(1) = 1, S'(1) = S''(1) = 0
+    const Vec3 d = hand_p1_ned_ - hand_p0_ned_;
+    const Vec3 pos = hand_p0_ned_ + d * smoothstep(u);
+    const Vec3 vel = d * (smoothstep_d1(u) / T);
+    const Vec3 acc = d * (smoothstep_d2(u) / (T * T));
+    Quat q_nb = hand_q0_nb_ * Quat::from_rotvec(hand_rv_frd_ * smoothstep(u));
+    q_nb.normalize();
+    writeHandState(pos, vel, acc, q_nb, hand_rv_frd_ * (smoothstep_d1(u) / T), h);
+    if (handle_t_ < T) handle_t_ += h;              // stop the clock once held / 保持後は時計を止める
+}
+
+// -----------------------------------------------------------------------------
+// pushSubstep — `throw`: velocity v·S(u) from rest to the release velocity (position
+// p0 + v·T·∫S, acceleration v·S'/T — the IMU reads its true specific force) with a body-frame
+// SLERP to the release attitude; at u = 1 release the craft (releaseThrow()).
+// pushSubstep — `throw`: 静止から離す速度へ速度 v·S(u)（位置 p0 + v·T·∫S、加速度 v·S'/T ― IMU は
+// その真の加速度計測定値を読む）、姿勢は離す姿勢へ機体座標で SLERP。u = 1 で離す（releaseThrow()）。
+// -----------------------------------------------------------------------------
+void Plant::pushSubstep(float h)
+{
+    const float T = hand_phase_s_;
+    const float u = handle_t_ < T ? handle_t_ / T : 1.0f;
+    const Vec3 pos = hand_p0_ned_ + throw_vel_ned_ * (T * smoothstep_int(u));
+    const Vec3 vel = throw_vel_ned_ * smoothstep(u);
+    const Vec3 acc = throw_vel_ned_ * (smoothstep_d1(u) / T);
+    Quat q_nb = hand_q0_nb_ * Quat::from_rotvec(hand_rv_frd_ * smoothstep(u));
+    q_nb.normalize();
+    writeHandState(pos, vel, acc, q_nb, hand_rv_frd_ * (smoothstep_d1(u) / T), h);
+    handle_t_ += h;
+    if (handle_t_ >= T) releaseThrow();
+}
+
+// -----------------------------------------------------------------------------
+// releaseThrow — the hand lets go: the end-of-push pose with the release velocity (NED → ENU)
+// and body rate (FRD → FLU, MuJoCo's free-joint ω is in the body frame); then the normal
+// dynamics (substep) run again.
+// releaseThrow — 手を離す: 押しの終わりの姿勢に離す速度（NED → ENU）と機体角速度（FRD → FLU。
+// MuJoCo のフリージョイントの ω は機体座標）を与え、以後は通常の動力学（substep）に戻る。
+// -----------------------------------------------------------------------------
+void Plant::releaseThrow()
+{
+    const float T = hand_phase_s_;
+    const Vec3 pos = hand_p0_ned_ + throw_vel_ned_ * (T * smoothstep_int(1.0f));
+    Quat q_nb = hand_q0_nb_ * Quat::from_rotvec(hand_rv_frd_);
+    q_nb.normalize();
+    // Zero acceleration and no noise step: this only seeds the state the dynamics continue from.
+    // 加速度ゼロでノイズは進めない: 動力学が続きを始める状態を与えるだけ。
+    setBodyState(pos, throw_vel_ned_, q_nb, throw_rate_frd_);
+    hand_mode_ = HandMode::Place;
+    handling_active_ = false;
 }
 
 // -----------------------------------------------------------------------------

@@ -67,6 +67,8 @@ SILS（Software-in-the-Loop＝実機ファームを無改変のままPC上の物
 | `baro` | `<offset\|drift\|wash\|noise\|slow> <値>` / `typical [倍率]` / `off` | 実機の BMP280 が真の高さに足す効果を有効にする: `offset`[m] 絶対高度、`drift`[m/s]、`wash`[m、× 平均 duty の 2 乗] 吹き下ろしの項、`noise`[m] 白色と `slow`[m] 1 次のノイズ。`typical` は全部を実機ログ 17 本で測った大きさ（35 m・0.010 m/s・1.4 m・0.04 m・0.12 m）× 倍率（既定 1）にする。使わないシナリオでは気圧計は真の高さを読む（`baro_height_*.scn`、`plant/baro_model.hpp`） |
 | `bias` | `<ax> <ay> <az> <gx> <gy> <gz>` | 生IMUに決定論的なバイアスを注入（機体 FRD＝前右下座標系）。加速度 [m/s²]・角速度 [rad/s] |
 | `handle` | `<carry_alt_m> <place_x> <place_y> <lift_ms> <carry_ms> <place_ms>` | 人が持ち上げて運ぶ動作の模擬（lift→right→carry→place）。`carry_alt_m>0`、各所要時間 `>0` 必須。タイムライン上は瞬時に作動し、その後の disarmed な `rc` 保持が実時間を占有する |
+| `hold` | `<alt_m> <x_m> <y_m> <lift_ms> [<roll_deg> <pitch_deg> <yaw_deg>]` | 手が機体を今の姿勢から (x, y)[NED m]・高さ `alt_m`[上方 m] へ `lift_ms` かけて 1 つの smootherstep で持ち上げ、姿勢を roll/pitch/yaw[deg、機体 FRD→NED の ZYX オイラー] へ回し、その後 `throw`（か `handle`）まで速度ゼロで保持し続ける。roll/pitch は絶対、yaw は事象時の方位からの相対（省略時 0 0 0 = 水平・方位そのまま。SILS の機体は機首東で静止する）。保持中はキネマティック: 推力と接触は無視、IMU は +1 g の支え（水平で加速度 z = −9.81）とジャイロ 0。`alt_m>0`、`lift_ms>0`、角度は ±180 以内。タイムライン上は瞬時、その後の disarmed な `rc` 保持が実時間を占有する（`throw_free_fall_smoke.scn`） |
+| `throw` | `<push_ms> <vx> <vy> <vz> <roll_deg> <pitch_deg> <yaw_deg> <p_dps> <q_dps> <r_dps>` | `hold` の持上げが終わった後にだけ有効（それ以外は読込みエラー）。`push_ms` の間に静止から離す速度 (vx, vy, vz)[m/s、**NED**: vz < 0 が上向き] まで smootherstep で加速し、姿勢を roll/pitch/yaw[deg、`hold` と同じ規約、yaw は保持中の方位からの相対] へ回す。IMU は押しの真の加速度計測定値を読む（2 m/s を 100 ms で ≈ 3.8 g の山）。押しの終わりで剛体に速度と機体角速度 (p, q, r)[deg/s、機体 FRD] を与えて手を離し、通常の動力学に戻す（モータ停止なら自由落下、加速度計 ≈ 0 g） |
 | `btn` | （未実装・予約） | 現状は警告を出して読み飛ばされるだけ（GPIOボタンの模擬は将来実装） |
 
 ### `rc` 行の詳細（最重要）
@@ -98,7 +100,7 @@ SILS（Software-in-the-Loop＝実機ファームを無改変のままPC上の物
 - `rc`: `hold_ms` ぶん先（0 なら単発フレームで時間を消費しない）
 - `rc_ramp`: 掃引に要するフレーム数 × 周期
 - `wind`: `dur_ms` を指定したときだけその時間ぶん（突風パルス）。省略時（定常ステップ）は瞬時
-- それ以外（`key`/`cli`/`api`/`fault`/`bias`/`tof_silent`/`tof_invalid`/`tof_deadzone`/`tof_offline`/`battery`/`baro`/`param`/`handle`/`btn`）: タイムライン上は瞬時（0ms）
+- それ以外（`key`/`cli`/`api`/`fault`/`bias`/`tof_silent`/`tof_invalid`/`tof_deadzone`/`tof_offline`/`battery`/`baro`/`param`/`handle`/`hold`/`throw`/`btn`）: タイムライン上は瞬時（0ms）
 
 ## 3. `.expect` の書き方
 
@@ -357,6 +359,8 @@ One event per line. Blank lines and anything after `#` are ignored.
 | `baro` | `<offset\|drift\|wash\|noise\|slow> <value>` / `typical [scale]` / `off` | Switches on the effects the real BMP280 adds to the true height: `offset` [m] an absolute altitude, `drift` [m/s], `wash` [m, x (mean duty)^2] the propeller-wash term, `noise` [m] white and `slow` [m] first-order noise. `typical` sets all of them to the magnitudes measured on 17 real logs (35 m, 0.010 m/s, 1.4 m, 0.04 m, 0.12 m) times the scale (default 1). A scenario without it reads the true height (`baro_height_*.scn`, `plant/baro_model.hpp`) |
 | `bias` | `<ax> <ay> <az> <gx> <gy> <gz>` | Injects a deterministic raw IMU bias (body FRD = Forward-Right-Down). Accel [m/s²], gyro [rad/s] |
 | `handle` | `<carry_alt_m> <place_x> <place_y> <lift_ms> <carry_ms> <place_ms>` | Simulates a human hand-carry maneuver (lift→right→carry→place). `carry_alt_m>0` and each duration `>0` are required. Fires instantaneously on the timeline; a following disarmed `rc` hold occupies the real time it takes |
+| `hold` | `<alt_m> <x_m> <y_m> <lift_ms> [<roll_deg> <pitch_deg> <yaw_deg>]` | A hand lifts the craft from its current pose to (x, y) [NED m] at height `alt_m` [m up] over `lift_ms` (one smootherstep), turning it to roll/pitch/yaw [deg, ZYX Euler of body FRD → NED], then keeps it there at zero velocity until a `throw` (or `handle`). Roll/pitch are absolute, yaw is RELATIVE to the heading at the event (omitted = 0 0 0 = level, same heading; the SILS craft rests nose east). Kinematic while held: thrust and contact are ignored, the IMU reads the +1 g support (accel z = −9.81 when level) and zero gyro. `alt_m>0`, `lift_ms>0`, angles within ±180. Instantaneous on the timeline; a following disarmed `rc` hold occupies the real time (`throw_free_fall_smoke.scn`) |
+| `throw` | `<push_ms> <vx> <vy> <vz> <roll_deg> <pitch_deg> <yaw_deg> <p_dps> <q_dps> <r_dps>` | Only valid after a `hold` whose lift has finished (otherwise a load error). Over `push_ms` it accelerates the craft from rest to the release velocity (vx, vy, vz) [m/s, **NED**: vz < 0 is up] along a smootherstep while turning it to roll/pitch/yaw [deg, as `hold`; yaw relative to the held heading]; the IMU reads the true specific force of the push (2 m/s in 100 ms peaks ≈ 3.8 g). At the end the rigid body gets that velocity and the body rate (p, q, r) [deg/s, body FRD], the hand lets go and the normal dynamics take over (free fall with the motors off: accel ≈ 0 g) |
 | `btn` | (reserved, not implemented) | Currently just warns and is skipped (GPIO button simulation is a future feature) |
 
 ### `rc` line in detail (the most important one)
@@ -388,7 +392,7 @@ One event per line. Blank lines and anything after `#` are ignored.
 - `rc`: `hold_ms` later (0 consumes no time — single frame)
 - `rc_ramp`: frame count needed for the sweep × its period
 - `wind`: only if `dur_ms` was given (gust pulse); a sustained step (no `dur_ms`) is instantaneous
-- everything else (`key`/`cli`/`api`/`fault`/`bias`/`tof_silent`/`tof_invalid`/`tof_deadzone`/`tof_offline`/`battery`/`baro`/`param`/`handle`/`btn`): instantaneous (0 ms) on the timeline
+- everything else (`key`/`cli`/`api`/`fault`/`bias`/`tof_silent`/`tof_invalid`/`tof_deadzone`/`tof_offline`/`battery`/`baro`/`param`/`handle`/`hold`/`throw`/`btn`): instantaneous (0 ms) on the timeline
 
 ## 3. Writing a `.expect` file
 
