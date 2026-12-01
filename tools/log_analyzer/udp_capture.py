@@ -1075,9 +1075,14 @@ class UDPTelemetryCapture:
                 pass
             time.sleep(2.0)
 
-    def capture(self, duration: float, progress_cb=None) -> bool:
-        """Run capture for specified duration.
-        Returns True on success."""
+    def capture(self, duration: float, progress_cb=None, stop_check=None) -> bool:
+        """Run capture for at most `duration` seconds. `stop_check(self)` is
+        called after every datagram and every receive timeout; returning True
+        ends the capture early (`sf log wifi --flight` stops after landing).
+        Returns True on success.
+        最大 `duration` 秒キャプチャする。`stop_check(self)` は各データグラム受信後と
+        受信タイムアウトごとに呼ばれ、True を返すと早期終了する（`sf log wifi
+        --flight` は着陸後に止める）。成功で True を返す。"""
 
         self.start()
 
@@ -1093,6 +1098,8 @@ class UDPTelemetryCapture:
                 try:
                     data, addr = self.sock.recvfrom(2048)
                 except socket.timeout:
+                    if stop_check and stop_check(self):
+                        break
                     continue
 
                 self._process_datagram(data)
@@ -1101,6 +1108,11 @@ class UDPTelemetryCapture:
                 if progress_cb:
                     elapsed = time.time() - self.start_time
                     progress_cb(elapsed, duration, sum(self.sample_count.values()))
+
+                # Early stop requested by the caller
+                # 呼び出し側による早期終了
+                if stop_check and stop_check(self):
+                    break
 
         except KeyboardInterrupt:
             pass

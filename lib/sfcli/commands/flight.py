@@ -44,7 +44,7 @@ Ctrl-C while waiting for a reply / 応答待ちの間の Ctrl-C:
 import argparse
 from typing import Callable, Optional
 
-from ..utils import console
+from ..utils import console, flight_recorder
 from ..utils.vehicle_api import (
     ALTITUDE_CEILING_CM,
     ALTITUDE_FLOOR_CM,
@@ -66,6 +66,10 @@ EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_TIMEOUT = 3
 EXIT_INTERRUPTED = 130
+
+# How long takeoff waits for the flight recorder's first data before sending.
+# 離陸がフライトレコーダの最初のデータを待つ時間（送信前）。
+RECORDER_WAIT_S = 3.0
 
 # Moves: verb -> help text / 移動: verb -> ヘルプ文
 _MOVE_VERBS = {
@@ -95,6 +99,12 @@ def register(subparsers: argparse._SubParsersAction) -> None:
                     "飛行状態になったら応答する。",
     )
     _add_common_args(takeoff_parser)
+    takeoff_parser.add_argument(
+        "--no-log",
+        action="store_true",
+        help="Do not record the flight (default: a background `sf log wifi --flight` "
+             "records it to logs/ and stops after landing)",
+    )
     takeoff_parser.set_defaults(func=run_takeoff)
 
     land_parser = subparsers.add_parser(
@@ -253,7 +263,14 @@ def _land_on_interrupt(api: VehicleApi) -> None:
 # =============================================================================
 
 def run_takeoff(args: argparse.Namespace) -> int:
-    """takeoff: no argument; the altitude is the vehicle's fixed takeoff altitude."""
+    """takeoff: no argument; the altitude is the vehicle's fixed takeoff altitude.
+    Starts the flight recorder first unless --no-log (utils/flight_recorder.py).
+
+    takeoff: 引数なし。高度は機体固定の離陸高度。--no-log でなければ先に
+    フライトレコーダを起動する（utils/flight_recorder.py）
+    """
+    if not args.no_log:
+        flight_recorder.start(args.ip, RECORDER_WAIT_S)
     return _send_waiting(args, "TAKEOFF", "takeoff", TAKEOFF_TIMEOUT_S, _stop_on_interrupt)
 
 

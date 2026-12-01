@@ -30,6 +30,7 @@ logs/ 内の最新の一式（`paths.latest_bundle()`）を使う。
 
 import argparse
 import asyncio
+import atexit
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -37,7 +38,7 @@ from typing import Callable, List, Optional
 
 import sflog
 
-from ..utils import console, paths, plotting
+from ..utils import console, flight_recorder, paths, plotting
 
 COMMAND_NAME = "log"
 COMMAND_HELP = "Log capture and analysis"
@@ -110,8 +111,16 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     wifi_parser.add_argument(
         "-d", "--duration",
         type=float,
-        default=30.0,
-        help="Capture duration in seconds (default: 30)",
+        default=None,
+        help="Capture duration in seconds (default: 30; with --flight it is "
+             "the upper limit, default 900)",
+    )
+    wifi_parser.add_argument(
+        "--flight",
+        action="store_true",
+        help="Record one flight: start now, wait for the vehicle to arm, stop "
+             "2 s after it disarms, save only if it armed. `sf takeoff` and "
+             "`sf pilot` start this in the background automatically",
     )
     wifi_parser.add_argument(
         "-i", "--ip",
@@ -474,6 +483,20 @@ def run_wifi(args: argparse.Namespace) -> int:
         sys.path.pop(0)
 
     port = getattr(args, "port", 8890)
+    flight = getattr(args, "flight", False)
+    if args.duration is None:
+        args.duration = flight_recorder.MAX_FLIGHT_S if flight else 30.0
+
+    # One flight recorder at a time (lock in logs/), see utils/flight_recorder.py
+    # フライトレコーダは同時に 1 つ（logs/ のロック）。utils/flight_recorder.py 参照
+    detector = None
+    if flight:
+        if not flight_recorder.claim():
+            console.error(f"Another flight recorder is running "
+                          f"(pid {flight_recorder.running_pid()})")
+            return 1
+        atexit.register(flight_recorder.release)
+        detector = flight_recorder.FlightEndDetector(udp_capture.PKT_FLIGHT_PHASE400)
 
     output = None
     if not args.no_save:
@@ -484,19 +507,28 @@ def run_wifi(args: argparse.Namespace) -> int:
             return 1
 
     console.info(f"Capturing UDP telemetry from {args.ip}:{port}")
-    console.print(f"  Duration: {args.duration}s")
+    if flight:
+        console.print(f"  Flight mode: waits up to {flight_recorder.ARM_TIMEOUT_S:.0f} s "
+                      f"for arm, stops {flight_recorder.DISARM_TAIL_S:.0f} s after disarm "
+                      f"(limit {args.duration:.0f} s)")
+    else:
+        console.print(f"  Duration: {args.duration}s")
     if output:
         console.print(f"  Output: {output}")
     console.print()
 
     try:
         capture = udp_capture.UDPTelemetryCapture(args.ip, port)
-        success = capture.capture(args.duration, udp_capture.progress_bar)
+        progress = None if flight else udp_capture.progress_bar
+        success = capture.capture(args.duration, progress, stop_check=detector)
         print()  # Newline after progress bar
 
         if not success:
             console.error("No data received. Check WiFi connection and StampFly power.")
             return 1
+        if detector is not None and not detector.flew:
+            console.warning("The vehicle never armed: nothing saved")
+            return 0
 
         capture.print_stats()
 
@@ -506,7 +538,7 @@ def run_wifi(args: argparse.Namespace) -> int:
         capture.save_bundle(
             str(output),
             tool_name="sf log wifi",
-            capture_info={"requested_duration_s": args.duration},
+            capture_info={"requested_duration_s": args.duration, "flight_mode": flight},
         )
         console.success(f"Saved: {output}")
 
