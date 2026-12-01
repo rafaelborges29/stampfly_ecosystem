@@ -1,0 +1,48 @@
+# throw_catch_rc.scn — hand throw caught by the learned policy (THROW_READY → THROW_CATCH → FLYING)
+# 手投げを学習方策が捕まえる（THROW_READY → THROW_CATCH → FLYING）
+#
+#
+# After the catch the Tello rc verb moves the craft: the first rc after a throw seeds the API guidance at the present pose
+# (api_task.cpp g_throw_flight). 15 rc lines forward at 60 % over 1.5 s, then the stream stops and the craft holds.
+# 手投げの後の最初の rc が今の姿勢に API の誘導を置くので、rc で機体が動く。15 行（1.5 s）前進 60 % の後、保持する。
+#
+#  <t>  ch     args
+   0    rc     2048  2048   2048    2048  0     6000      50   # A: boot at rest, disarmed (calibration) / 静止で起動（校正）
+   +    api    "command"                                       # enter SDK mode / SDK モードへ
+   +    api    "throw"                                         # arm into THROW_READY on the floor / 床で THROW_READY へ
+   +    rc     2048  2048   2048    2048  0     500       50   # B: settle in THROW_READY (6.0-6.5 s) / THROW_READY で待つ
+   +    hold   1.0   0.0    0.0     1000                       # C: lift to 1.0 m over 1.0 s / 1.0 s で 1.0 m へ持ち上げ
+   +    rc     2048  2048   2048    2048  0     2000      50   # C: lift (6.5-7.5 s) then held (7.5-8.5 s) / 持上げ後に保持
+   +    throw  100   0.0    0.5    -0.3   0 15 0   0 0 30       # D: push 8.5-8.6 s, release / 押して 8.6 s に離す
+   +    rc     2048  2048   2048    2048  0     3000      50   # E: catch and settle (to 11.6 s)
+   +    api    "rc 0 60 0 0"
+   +    rc     2048  2048   2048    2048  0     100       50
+   +    api    "rc 0 60 0 0"
+   +    rc     2048  2048   2048    2048  0     100       50
+   +    api    "rc 0 60 0 0"
+   +    rc     2048  2048   2048    2048  0     100       50
+   +    api    "rc 0 60 0 0"
+   +    rc     2048  2048   2048    2048  0     100       50
+   +    api    "rc 0 60 0 0"
+   +    rc     2048  2048   2048    2048  0     100       50
+   +    api    "rc 0 60 0 0"
+   +    rc     2048  2048   2048    2048  0     100       50
+   +    api    "rc 0 60 0 0"
+   +    rc     2048  2048   2048    2048  0     100       50
+   +    api    "rc 0 60 0 0"
+   +    rc     2048  2048   2048    2048  0     100       50
+   +    api    "rc 0 60 0 0"
+   +    rc     2048  2048   2048    2048  0     100       50
+   +    api    "rc 0 60 0 0"
+   +    rc     2048  2048   2048    2048  0     100       50
+   +    api    "rc 0 60 0 0"
+   +    rc     2048  2048   2048    2048  0     100       50
+   +    api    "rc 0 60 0 0"
+   +    rc     2048  2048   2048    2048  0     100       50
+   +    api    "rc 0 60 0 0"
+   +    rc     2048  2048   2048    2048  0     100       50
+   +    api    "rc 0 60 0 0"
+   +    rc     2048  2048   2048    2048  0     100       50
+   +    api    "rc 0 60 0 0"
+   +    rc     2048  2048   2048    2048  0     100       50
+   +    rc     2048  2048   2048    2048  0     9000      50   # G: hold after the rc stream stops (to the 25 s run end)

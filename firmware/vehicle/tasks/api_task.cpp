@@ -242,6 +242,12 @@ bool        g_have_client = false;
 float g_target_ned[3] = {0, 0, 0};
 float g_target_yaw    = 0;
 bool  g_target_valid  = false;
+// The flight in progress began with `throw` and no guidance target has been seeded for it yet: the
+// first `rc` seeds one at the present pose (a takeoff seeds it at its hold point instead). Cleared
+// once used and when the flight ends, so a later pilot override still needs takeoff/go (M-3).
+// 進行中の飛行は `throw` で始まり、まだ誘導目標を置いていない: 最初の `rc` が今の姿勢に置く（離陸は
+// 自分の保持点に置く）。一度使うか飛行が終われば消すので、後のパイロットの介入には従来どおり takeoff/go が要る（M-3）。
+bool  g_throw_flight  = false;
 
 // Session cruise speed [m/s] for the verb moves (up/down/forward/...), set by the
 // Tello `speed x` command (x in cm/s). `go x y z speed` carries its own speed.
@@ -440,6 +446,7 @@ void watchDisarmEdge()
     const bool disarmed = isArmedState(g_watched_state) && !isArmedState(now_state);
     g_watched_state = now_state;
     if (disarmed) {
+        g_throw_flight = false;   // the throw flight ended / 手投げの飛行は終わった
         ESP_LOGW(TAG, "craft disarmed - parked lines cancelled");
         cancelDeferredLines(kFlightEndedCancelledReply);
     }
@@ -747,6 +754,8 @@ void cmdThrow()
         reply("error throw not armed");
         return;
     }
+    g_target_valid = false;
+    g_throw_flight = true;
     reply("ok");
 }
 
@@ -1291,6 +1300,12 @@ void cmdFlip(const char* direction_token)
 // 有効時のみ有効（パイロット介入後は takeoff/go で再係合 — M-3）。送信停止時は保持へ自動復帰（R16）。
 void cmdRc(float a, float b, float c, float d)
 {
+    // After a throw no takeoff has seeded the guidance: the first rc holds where the catch left it.
+    // 手投げの後は離陸が誘導を置いていない: 最初の rc は受け止めた位置で保持する。
+    if (currentState() == sf::FlightState::FLYING && !g_target_valid && g_throw_flight) {
+        g_throw_flight = false;
+        seedGuidanceAtCurrentPose();
+    }
     if (currentState() != sf::FlightState::FLYING || !g_target_valid) {
         return;   // fire-and-forget: silently ignore off-state / 状態外は黙って無視
     }

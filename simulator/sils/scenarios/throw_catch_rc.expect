@@ -1,0 +1,9 @@
+# throw_catch_rc.expect — after a throw, `rc` moves the craft (the first rc seeds the guidance) and it holds afterwards
+# 手投げの後 `rc` で機体が動き（最初の rc が誘導を置く）、その後は保持する
+#
+exit 0
+log_contains any "Transition: THROW_CATCH → FLYING"
+log_absent any "emergency DISARM"
+metric horizontal_drift_max > 0.3 in 11.6 14.0
+metric horizontal_drift_max < 0.15 in 15.0 19.0
+metric alt_mean > 0.4 in 15.0 19.0
