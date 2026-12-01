@@ -16,6 +16,11 @@
  * - Owns WiFi initialization (netif + event loop + STA on fixed channel).
  * - Receives ESP-NOW control packets, validates them, and forwards the raw
  *   wire fields as a RawControlInput fact to an injected sink (no normalization).
+ * - In SoftAP mode, also accepts the SAME 14-byte ControlPacket over UDP
+ *   (kUdpControlPort) from stations joined to the vehicle's own WPA2 network.
+ *   The sender's WiFi MAC (from the AP's DHCP client table) is its identity, so
+ *   UDP packets go through the exact same pairing / bind / crosstalk path as
+ *   ESP-NOW ones — a laptop simply becomes the paired transmitter.
  * - Tracks freshness (msSinceLastPacket(), CLI/diagnostics use). The failsafe
  *   judges link loss from the command_setpoint timestamp age instead (R16) —
  *   it does not reach into this object across tasks.
@@ -35,6 +40,10 @@
  * - WiFi 初期化を所有する（netif + イベントループ + 固定チャンネルの STA）。
  * - ESP-NOW 制御パケットを受信・検証し、生の電波フィールドを RawControlInput という
  *   「事実」として、注入された sink へ転送する（正規化なし）。
+ * - SoftAP モードでは、機体自身の WPA2 ネットワークに参加した端末から「同じ」14 バイト
+ *   ControlPacket を UDP（kUdpControlPort）でも受け付ける。送信元の WiFi MAC（AP の
+ *   DHCP クライアント表から引く）を識別子とするため、UDP の電文は ESP-NOW と全く同じ
+ *   ペアリング/バインド/混信フィルタを通る — ノート PC がそのままペア済み送信機になる。
  * - 新鮮度を追跡し、フェイルセーフは msSinceLastPacket() をポーリングする。
  *
  * 正規化・デッドバンド・調停という Service 層処理は sf_command（責務#8）にある。
@@ -157,7 +166,34 @@ private:
     /// src_mac は送信元 MAC。
     ///
     /// @design pairing-methods-plan.md §4.1 — own-address acceptance during Pairing [OK]
-    void handleControlPacket(const ControlPacket& pkt, const uint8_t* src_mac);
+    void handleControlPacket(const ControlPacket& pkt, const uint8_t* src_mac,
+                             uint8_t source);
+
+    /// Validate one received frame (exact size, checksum, not all-zero) and copy it
+    /// into `out`. Shared by the ESP-NOW and UDP receive paths so both accept
+    /// exactly the same packets.
+    /// 受信フレーム1件を検証し（サイズ一致・チェックサム・全ゼロでない）`out` へ写す。
+    /// ESP-NOW と UDP の両受信経路で共有し、両者が全く同じ電文を受理するようにする。
+    static bool decodeControlFrame(const uint8_t* data, int len, ControlPacket& out);
+
+    /// SoftAP mode only: drain the non-blocking UDP control socket (opened lazily
+    /// once the AP is up), keep the NEWEST valid packet, resolve its sender's MAC
+    /// and hand it to handleControlPacket(). Called every update() (50Hz), so a
+    /// UDP stick packet waits at most one CommTask period (20 ms).
+    /// SoftAP モードのみ: ノンブロッキング UDP 操縦ソケット（AP 起動後に遅延オープン）を
+    /// 空にし、最新の有効電文だけを残して送信元 MAC を引き、handleControlPacket() へ渡す。
+    /// update() ごと（50Hz）に呼ぶため、UDP のスティック電文の待ちは最大 1 周期（20 ms）。
+    ///
+    /// @design architecture.md §6 — command flow: ESP-NOW / UDP / SBUS → CommTask [OK]
+    void pollUdpControl();
+
+    /// Find the WiFi MAC of the SoftAP station that holds DHCP lease `ip`
+    /// (network byte order). Cached for kUdpMacRefreshMs. False if not found
+    /// (e.g. a static IP that the DHCP server never leased).
+    /// DHCP リース `ip`（ネットワークバイト順）を持つ SoftAP 端末の WiFi MAC を引く。
+    /// kUdpMacRefreshMs の間キャッシュする。見つからなければ false（例: DHCP サーバが
+    /// 貸していない静的 IP）。
+    bool lookupStationMac(uint32_t ip, uint8_t mac[6]);
 
     /// Publish the own MAC + rejected-packet counter as a diagnostic fact
     /// (pairing_diag topic), so the CLI (`mac`, `pair status`) can show them
@@ -200,7 +236,7 @@ private:
     /// injected sink (no normalization here). Updates the freshness timestamp.
     /// 検証済みパケットから RawControlInput を組み、注入された sink へ転送する
     /// （ここでは正規化しない）。新鮮度タイムスタンプも更新する。
-    void forwardRawInput(const ControlPacket& pkt);
+    void forwardRawInput(const ControlPacket& pkt, uint8_t source);
 
     /// Bring up the WiFi driver and the telemetry network per the wifi.mode
     /// parameter (0 = STA, 1 = SoftAP). ESP-NOW control works in every mode.
@@ -238,6 +274,18 @@ private:
     /// "接続中" と "古い" を分けるタイムアウト。飛行実績のある別ファームのリンク喪失
     /// 閾値と一致しており、50Hz 送信周期に対して十分余裕がある。
     static constexpr uint32_t kLinkTimeoutMs = 500;
+
+    /// UDP port for ControlPackets in SoftAP mode (8889 = Tello API, 8890 = log
+    /// stream, 5005 = telemetry are taken).
+    /// SoftAP モードの ControlPacket 用 UDP ポート（8889 = Tello API、8890 = ログ
+    /// 配信、5005 = テレメトリは使用済み）。
+    static constexpr uint16_t kUdpControlPort = 8891;
+
+    /// How long a resolved sender IP → MAC mapping is trusted before re-reading the
+    /// DHCP client table (a different station could later hold the same lease).
+    /// 解決済みの送信元 IP → MAC 対応を信用する時間。経過後は DHCP クライアント表を
+    /// 読み直す（後で別の端末が同じリースを得る可能性があるため）。
+    static constexpr uint32_t kUdpMacRefreshMs = 1000;
 
     /// PairingPacket broadcast period while searching. 500ms matches another flight-proven
     /// firmware (controller_comm.cpp tick) and the controller's channel-scan dwell.
@@ -312,6 +360,14 @@ private:
     /// CommTask が注入する sink。各検証済み生入力をパケット時に渡して呼ぶ。init() 前に
     /// 一度設定し、以後は受信経路が読むだけ。
     RawInputSink raw_sink_ = nullptr;
+
+    // UDP control (SoftAP mode only). Touched only from CommTask (update()).
+    // UDP 操縦（SoftAP モードのみ）。CommTask（update()）からのみ触る。
+    bool soft_ap_ = false;                   // wifi.mode == 1 at boot / 起動時 wifi.mode==1
+    int udp_socket_ = -1;                    // -1 = not opened yet / 未オープン
+    uint32_t udp_mac_ip_ = 0;                // cached sender IP     / キャッシュ済み送信元 IP
+    uint8_t udp_mac_[6] = {0};               // its station MAC      / その端末の MAC
+    int64_t udp_mac_time_us_ = 0;            // when it was resolved / 解決した時刻
 };
 
 // -----------------------------------------------------------------------------

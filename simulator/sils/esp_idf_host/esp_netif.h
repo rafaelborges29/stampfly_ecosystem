@@ -271,6 +271,21 @@ static inline esp_err_t esp_netif_dhcps_start(esp_netif_t* esp_netif)
     return ESP_OK;
 }
 
+/* DHCP lease lookup by MAC (comm.cpp UDP control). No leases on the host bench.
+ * MAC から DHCP リースを引く（comm.cpp の UDP 操縦）。ホストにはリースが無い。 */
+typedef struct {
+    uint8_t mac[6];
+    esp_ip4_addr_t ip;
+} esp_netif_pair_mac_ip_t;
+static inline esp_err_t esp_netif_dhcps_get_clients_by_mac(esp_netif_t* esp_netif, int num,
+                                                           esp_netif_pair_mac_ip_t* mac_ip_pair)
+{
+    (void)esp_netif;
+    (void)num;
+    (void)mac_ip_pair;
+    return ESP_OK;
+}
+
 #ifdef __cplusplus
 }
 #endif

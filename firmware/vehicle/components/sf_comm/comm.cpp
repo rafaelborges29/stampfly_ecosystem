@@ -53,6 +53,7 @@
 #include "esp_timer.h"
 #include "esp_mac.h"
 #include "nvs.h"
+#include "lwip/sockets.h"  // UDP control socket (SoftAP mode) / UDP 操縦ソケット（SoftAP モード）
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
@@ -112,6 +113,12 @@ static constexpr const char* kHostname = "stampfly-vehicle";
 /// デッドバンド・flags デコードは全て sf_command にある。本 HAL はパケットの「出どころ」を
 /// 報告するだけ。
 static constexpr uint8_t kCommandSourceEspNow = 0;
+
+/// Source ID for ControlPackets that arrived over UDP in SoftAP mode (matches
+/// sf_command's CommandSource::UDP_API).
+/// SoftAP モードで UDP 経由で届いた ControlPacket の入力ソース ID（sf_command の
+/// CommandSource::UDP_API と一致）。
+static constexpr uint8_t kCommandSourceUdp = 1;
 
 // -----------------------------------------------------------------------------
 // WiFi readiness EventGroup (R16 — no sf_telemetry polling)
@@ -269,6 +276,10 @@ void Comm::update()
     // StateManager の PairingState に従ってペアリングのハンドシェイクを駆動する。
     servicePairing();
 
+    // SoftAP mode: accept the same ControlPacket over UDP (no-op otherwise).
+    // SoftAP モード: 同じ ControlPacket を UDP でも受け付ける（それ以外は何もしない）。
+    pollUdpControl();
+
     // Publish own MAC + rejected-packet counter for the CLI (`mac`, `pair status`).
     // 自 MAC ＋棄却カウンタを CLI（`mac`、`pair status`）向けに発行する。
     publishPairingDiag();
@@ -318,18 +329,34 @@ void Comm::onEspNowRecv(const esp_now_recv_info_t* info,
         return;
     }
 
+    ControlPacket pkt;
+    if (!decodeControlFrame(data, len, pkt)) {
+        return;
+    }
+
+    // Route by the ESP-NOW sender MAC: bind during pairing, else filter crosstalk.
+    // ESP-NOW 送信元 MAC で振り分ける: ペアリング中はバインド、それ以外は混信をフィルタ。
+    const uint8_t* src_mac = (info != nullptr) ? info->src_addr : nullptr;
+    g_comm_instance->handleControlPacket(pkt, src_mac, kCommandSourceEspNow);
+}
+
+// -----------------------------------------------------------------------------
+// decodeControlFrame — size, checksum and all-zero checks shared by ESP-NOW and UDP.
+// decodeControlFrame — ESP-NOW と UDP が共有するサイズ・チェックサム・全ゼロ検査。
+// -----------------------------------------------------------------------------
+bool Comm::decodeControlFrame(const uint8_t* data, int len, ControlPacket& out)
+{
     // Reject anything not exactly the expected packet size.
     // 想定サイズと異なるものは拒否する。
     if (data == nullptr || len != static_cast<int>(sizeof(ControlPacket))) {
-        return;
+        return false;
     }
 
     // Validate the checksum: byte 13 = sum of bytes 0-12 (low 8 bits).
     // チェックサム検証: byte 13 = bytes 0-12 の総和（下位8ビット）。
-    ControlPacket pkt;
-    std::memcpy(&pkt, data, sizeof(pkt));
-    if (pkt.checksum != checksum8(data, sizeof(ControlPacket) - 1)) {
-        return;  // bad checksum / チェックサム不一致
+    std::memcpy(&out, data, sizeof(out));
+    if (out.checksum != checksum8(data, sizeof(ControlPacket) - 1)) {
+        return false;  // bad checksum / チェックサム不一致
     }
 
     // Reject the all-zero frame: it passes the sum checksum (0 == 0) but no real
@@ -338,18 +365,12 @@ void Comm::onEspNowRecv(const esp_now_recv_info_t* info,
     // 全ゼロフレームを拒否: 総和チェックサムは通る（0 == 0）が実コントローラは送らない
     // （axes raw 0 は全軸フル舵 −1.0 にデコードされる）。バグった送信元のゼロバッファを
     // 指令にしてはならない。
-    bool all_zero = true;
     for (int i = 0; i < len; ++i) {
-        if (data[i] != 0) { all_zero = false; break; }
+        if (data[i] != 0) {
+            return true;
+        }
     }
-    if (all_zero) {
-        return;
-    }
-
-    // Route by the ESP-NOW sender MAC: bind during pairing, else filter crosstalk.
-    // ESP-NOW 送信元 MAC で振り分ける: ペアリング中はバインド、それ以外は混信をフィルタ。
-    const uint8_t* src_mac = (info != nullptr) ? info->src_addr : nullptr;
-    g_comm_instance->handleControlPacket(pkt, src_mac);
+    return false;
 }
 
 // -----------------------------------------------------------------------------
@@ -371,7 +392,7 @@ void Comm::onEspNowRecv(const esp_now_recv_info_t* info,
 // 受け渡しでは動特性がずれてしまう。sf_comm は依然 sf_command に依存しない — 関数ポインタ sink を
 // 呼ぶだけ（依存は CommTask が注入）。
 // -----------------------------------------------------------------------------
-void Comm::forwardRawInput(const ControlPacket& pkt)
+void Comm::forwardRawInput(const ControlPacket& pkt, uint8_t source)
 {
     // Update freshness timestamp for failsafe polling (always, even with no sink).
     // フェイルセーフのポーリング用に新鮮度タイムスタンプを更新（sink 無しでも常時）。
@@ -387,7 +408,7 @@ void Comm::forwardRawInput(const ControlPacket& pkt)
     raw.pitch     = pkt.pitch;
     raw.yaw       = pkt.yaw;
     raw.flags     = pkt.flags;
-    raw.source    = kCommandSourceEspNow;
+    raw.source    = source;
     raw.timestamp = static_cast<uint32_t>(esp_timer_get_time());
 
     // Hand the fact to the Service layer (sf_command via the injected sink).
@@ -508,7 +529,8 @@ void Comm::sendPairingPacket()
 // handleControlPacket — bind during Pairing, else filter crosstalk and forward.
 // handleControlPacket — Pairing 中はバインド、それ以外は混信をフィルタして転送。
 // -----------------------------------------------------------------------------
-void Comm::handleControlPacket(const ControlPacket& pkt, const uint8_t* src_mac)
+void Comm::handleControlPacket(const ControlPacket& pkt, const uint8_t* src_mac,
+                               uint8_t source)
 {
     const bool pairing = pairing_active_.load(std::memory_order_acquire);
     const bool bound   = paired_.load(std::memory_order_acquire);
@@ -577,7 +599,7 @@ void Comm::handleControlPacket(const ControlPacket& pkt, const uint8_t* src_mac)
         return;  // crosstalk from another transmitter / 他送信機の混信
     }
 
-    forwardRawInput(pkt);
+    forwardRawInput(pkt, source);
 }
 
 // -----------------------------------------------------------------------------
@@ -849,7 +871,8 @@ void Comm::initWifi()
     sf::params::get_int("wifi.channel", wifi_channel);
     wifi_channel_ = static_cast<uint8_t>(wifi_channel);
 
-    if (wifi_mode == 1) {
+    soft_ap_ = (wifi_mode == 1);
+    if (soft_ap_) {
         startSoftAp();
     } else {
         startSta();
@@ -987,6 +1010,137 @@ void Comm::startSoftAp()
 
     ESP_LOGI(TAG, "WiFi SoftAP '%s' up on channel %u (telemetry; ESP-NOW unchanged)",
              reinterpret_cast<char*>(ap_cfg.ap.ssid), wifi_channel_);
+}
+
+// =============================================================================
+// UDP control path (SoftAP mode)
+// UDP 操縦経路（SoftAP モード）
+//
+// The same 14-byte ControlPacket as ESP-NOW, sent to kUdpControlPort by a station
+// joined to the vehicle's own WPA2 SoftAP (e.g. a laptop reading an RC radio as a
+// USB joystick). Only SoftAP: in STA mode anyone on the router's LAN could reach
+// the port. The sender's WiFi MAC — looked up in the AP's DHCP client table — is
+// passed to handleControlPacket() as the src MAC, so pairing (own-address check,
+// first packet binds, NVS), the crosstalk filter and the failsafe (command_setpoint
+// age) behave exactly as for an ESP-NOW transmitter.
+// ESP-NOW と同じ 14 バイト ControlPacket を、機体自身の WPA2 SoftAP に参加した端末
+// （例: RC 送信機を USB ジョイスティックとして読むノート PC）が kUdpControlPort へ送る。
+// SoftAP のみ: STA モードではルータの LAN 上の誰でもポートに届くため。送信元の WiFi MAC
+// （AP の DHCP クライアント表から引く）を src MAC として handleControlPacket() へ渡すので、
+// ペアリング（自局宛検査・最初の電文でバインド・NVS）、混信フィルタ、フェイルセーフ
+// （command_setpoint の経過時間）は ESP-NOW 送信機と全く同じに振る舞う。
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// pollUdpControl — drain the socket, keep the newest valid packet, route it.
+// pollUdpControl — ソケットを空にし、最新の有効電文だけを振り分ける。
+// -----------------------------------------------------------------------------
+void Comm::pollUdpControl()
+{
+    if (!soft_ap_) {
+        return;
+    }
+
+    // Open the socket lazily, once the AP is up. A failure disables the path.
+    // AP 起動後にソケットを遅延オープンする。失敗したらこの経路を無効化する。
+    if (udp_socket_ < 0) {
+        if (!waitForWifiReady(0)) {
+            return;
+        }
+        udp_socket_ = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        sockaddr_in addr = {};
+        addr.sin_family      = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_ANY);
+        addr.sin_port        = htons(kUdpControlPort);
+        if (udp_socket_ < 0 ||
+            ::bind(udp_socket_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+            ESP_LOGE(TAG, "UDP control socket on %u failed: errno=%d",
+                     static_cast<unsigned>(kUdpControlPort), errno);
+            if (udp_socket_ >= 0) {
+                ::close(udp_socket_);
+            }
+            udp_socket_ = -1;
+            soft_ap_ = false;
+            return;
+        }
+        const int flags = ::fcntl(udp_socket_, F_GETFL, 0);
+        if (flags >= 0) {
+            ::fcntl(udp_socket_, F_SETFL, flags | O_NONBLOCK);
+        }
+        ESP_LOGI(TAG, "UDP control ready on %u (same ControlPacket as ESP-NOW)",
+                 static_cast<unsigned>(kUdpControlPort));
+    }
+
+    // Drain everything queued since the last cycle; only the newest packet
+    // matters (it carries the current stick positions and switch states).
+    // 前周期以降に溜まった電文を全て読み、最新の1通だけを使う（現在のスティック
+    // 位置とスイッチ状態を運ぶのはそれだけ）。
+    uint8_t buf[sizeof(ControlPacket) + 1];
+    ControlPacket latest{};
+    uint32_t latest_ip = 0;
+    bool have = false;
+    while (true) {
+        sockaddr_in src = {};
+        socklen_t src_len = sizeof(src);
+        const ssize_t n = ::recvfrom(udp_socket_, buf, sizeof(buf), 0,
+                                     reinterpret_cast<sockaddr*>(&src), &src_len);
+        if (n < 0) {
+            break;   // nothing more (non-blocking) / これ以上なし
+        }
+        ControlPacket pkt;
+        if (decodeControlFrame(buf, static_cast<int>(n), pkt)) {
+            latest = pkt;
+            latest_ip = src.sin_addr.s_addr;
+            have = true;
+        }
+    }
+    if (!have) {
+        return;
+    }
+
+    uint8_t mac[6];
+    if (!lookupStationMac(latest_ip, mac)) {
+        return;   // not a DHCP client of our AP / 自 AP の DHCP クライアントでない
+    }
+    handleControlPacket(latest, mac, kCommandSourceUdp);
+}
+
+// -----------------------------------------------------------------------------
+// lookupStationMac — SoftAP station list + DHCP leases → MAC of the sender IP.
+// lookupStationMac — SoftAP 端末一覧 + DHCP リース → 送信元 IP の MAC。
+// -----------------------------------------------------------------------------
+bool Comm::lookupStationMac(uint32_t ip, uint8_t mac[6])
+{
+    const int64_t now_us = esp_timer_get_time();
+    if (ip == udp_mac_ip_ && udp_mac_ip_ != 0 &&
+        (now_us - udp_mac_time_us_) < static_cast<int64_t>(kUdpMacRefreshMs) * 1000) {
+        std::memcpy(mac, udp_mac_, 6);
+        return true;
+    }
+
+    esp_netif_t* ap_netif = sf::internal::board::ap_netif();
+    wifi_sta_list_t stations = {};
+    if (ap_netif == nullptr || esp_wifi_ap_get_sta_list(&stations) != ESP_OK) {
+        return false;
+    }
+    esp_netif_pair_mac_ip_t pairs[ESP_WIFI_MAX_CONN_NUM] = {};
+    const int count = stations.num;
+    for (int i = 0; i < count; ++i) {
+        std::memcpy(pairs[i].mac, stations.sta[i].mac, 6);
+    }
+    if (esp_netif_dhcps_get_clients_by_mac(ap_netif, count, pairs) != ESP_OK) {
+        return false;
+    }
+    for (int i = 0; i < count; ++i) {
+        if (pairs[i].ip.addr == ip) {
+            udp_mac_ip_ = ip;
+            udp_mac_time_us_ = now_us;
+            std::memcpy(udp_mac_, pairs[i].mac, 6);
+            std::memcpy(mac, udp_mac_, 6);
+            return true;
+        }
+    }
+    return false;
 }
 
 // -----------------------------------------------------------------------------

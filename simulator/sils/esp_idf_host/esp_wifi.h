@@ -346,6 +346,27 @@ static inline esp_err_t esp_wifi_get_mac(wifi_interface_t interface,
     return ESP_OK;
 }
 
+/* SoftAP station list (comm.cpp UDP control). The host bench has no stations, so
+ * the list is always empty and UDP control packets are never attributed to a MAC.
+ * SoftAP 端末一覧（comm.cpp の UDP 操縦）。ホストには端末が無いので常に空で、UDP
+ * 操縦電文が MAC に結び付くことはない。 */
+#define ESP_WIFI_MAX_CONN_NUM 15
+typedef struct {
+    uint8_t mac[6];
+    int8_t rssi;
+} wifi_sta_info_t;
+typedef struct {
+    wifi_sta_info_t sta[ESP_WIFI_MAX_CONN_NUM];
+    int num;
+} wifi_sta_list_t;
+static inline esp_err_t esp_wifi_ap_get_sta_list(wifi_sta_list_t* sta)
+{
+    if (sta) {
+        sta->num = 0;
+    }
+    return ESP_OK;
+}
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif
