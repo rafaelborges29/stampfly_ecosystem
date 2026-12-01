@@ -1,0 +1,24 @@
+# battery_land_band_flying.scn — a pack held in the landing band (3.20 V) while FLYING: LANDING after 2 s
+#                                FLYING 中に電池が着陸帯（3.20 V）に留まる: 2 s 後に LANDING
+#
+# Brownout guard (battery_alert_policy.hpp, safety.battery.land_v = 3.25 V). The real vehicle reset
+# in the air near 3.1 V under load (2026-12-01), above the 3.0 V critical threshold. ALT_HOLD
+# auto-takeoff, FLYING at about 9.2 s, 3 s of hover, then the pack is held at 3.20 V: below land_v,
+# above critical. Spec under test:
+#  1. Nothing happens for the first 2 s (kLandSustainUpdates); the craft keeps hovering.
+#  2. Then the EMERGENCY lands it (FLYING -> LANDING), gently, and the motors stop on the floor.
+#
+# ブラウンアウト対策（battery_alert_policy.hpp、safety.battery.land_v = 3.25 V）。実機は負荷時に約 3.1 V で
+# 空中リセットした（2026-12-01）。危険閾値 3.0 V より上。ALT_HOLD の自動離陸、約 9.2 s に FLYING、3 s ホバー
+# の後、電池を 3.20 V に保つ（land_v 未満、危険閾値より上）。検証する仕様:
+#  1. 最初の 2 s（kLandSustainUpdates）は何も起きず、ホバーを続ける。
+#  2. その後 EMERGENCY が着陸させ（FLYING → LANDING）、静かに接地し、モータは床で止まる。
+#
+# Run: sf sils scenario simulator/sils/scenarios/battery_land_band_flying.scn --target vehicle --duration 24000000
+#
+#  <t>  ch        <thr> <roll> <pitch> <yaw> <arm> <hold_ms> <rate_hz> <alt>
+   0    rc         2048  2048   2048    2048  0     6000      50                       # A: boot at rest — calibration completes
+   +    rc         2048  2048   2048    2048  0     1500      50        1              # B: ALT switch ON while DISARMED (to 7.5 s)
+   +    rc         2048  2048   2048    2048  1     5500      50        1              # C: ARM in ALT_HOLD (7.5 s), auto-takeoff, FLYING at about 9.2 s, hover (to 13.0 s)
+   +    battery    3.20                                                                # D: 13.0 s — the pack sags into the landing band
+   +    rc         2048  2048   2048    2048  1     11000     50        1              # E: nothing more from the pilot (to 24.0 s)

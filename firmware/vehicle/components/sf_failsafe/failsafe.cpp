@@ -63,6 +63,7 @@ FailsafeConfig loadFailsafeConfigFromParams()
     params::get_float("safety.impact.accel_g",  config.impact_accel_g);
     params::get_float("safety.impact.gyro_dps", config.gyro_anomaly_dps);
     params::get_float("safety.battery.low_v",   config.low_battery_v);
+    params::get_float("safety.battery.land_v",  config.land_battery_v);
 
     float comm_timeout_ms = static_cast<float>(config.comm_timeout_ms);
     if (params::get_float("safety.comm.timeout_ms", comm_timeout_ms)) {
@@ -277,7 +278,8 @@ void Failsafe::checkBattery()
     // spacing against a chattering voltage) is BatteryAlertPolicy's; this function publishes it.
     // 判断（WARNING・EMERGENCY を出すタイミング、再発報の周期、ばたつく電圧に対する間隔）は
     // BatteryAlertPolicy の役割で、この関数はその結果を発行する。
-    switch (battery_policy_.update(power.voltage, config_.low_battery_v, config_.critical_battery_v)) {
+    switch (battery_policy_.update(power.voltage, config_.low_battery_v, config_.critical_battery_v,
+                                   config_.land_battery_v)) {
         case BatteryAlertAction::Emergency:
             raiseAlert(AlertType::LOW_BATTERY, AlertSeverity::EMERGENCY);
             ESP_LOGE(TAG, "Critical battery: %.2fV", power.voltage);

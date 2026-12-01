@@ -1,0 +1,14 @@
+# battery_land_band_flying.expect — 2 s in the landing band lands the craft gently; nothing before the 2 s
+# 着陸帯に 2 s 留まると静かに着陸する。2 s 前には何も起きない
+#
+exit 0
+log_contains any "Transition: TAKEOFF → FLYING"
+log_contains any "Battery emergency → LANDING"
+log_contains any "Transition: FLYING → LANDING"
+log_contains any "Transition: LANDING → IDLE_GROUND"
+order "Transition: TAKEOFF → FLYING" "Battery emergency → LANDING"
+order "Battery emergency → LANDING" "Transition: LANDING → IDLE_GROUND"
+metric alt_mean > 0.3 in 13.0 14.8
+metric alt_max < 0.05 in 22.0 24.0
+metric duty_max < 0.01 in 22.0 24.0
+metric descent_speed_max < 0.7 in 13.0 24.0

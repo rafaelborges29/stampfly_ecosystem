@@ -227,6 +227,90 @@ TEST(full_recovery_clears_both_latches)
     ASSERT_EQ(feed(policy, kCriticalVoltageV, 1).emergencies, 1);
 }
 
+// Landing band (brownout guard, safety.battery.land_v): 3.25 V sustained for 2 s counts as critical.
+// 着陸帯（ブラウンアウト対策、safety.battery.land_v）: 3.25 V を 2 s 下回り続けたら危険とみなす。
+static constexpr float kLandV        = 3.25f;
+static constexpr float kLandBandV    = 3.20f;   // between critical and land / 危険と着陸の間
+static constexpr float kAboveLandV   = 3.30f;   // warning band, above land / 警告帯、着陸より上
+
+static BatteryAlertAction feedLand(BatteryAlertPolicy& policy, float voltage)
+{
+    return policy.update(voltage, kLowV, kCriticalV, kLandV);
+}
+
+TEST(land_band_raises_emergency_after_two_seconds)
+{
+    BatteryAlertPolicy policy;
+    const int required = BatteryAlertPolicy::kLandSustainUpdates;
+    for (int i = 0; i < required - 1; ++i) {
+        ASSERT_TRUE(feedLand(policy, kLandBandV) != BatteryAlertAction::Emergency);
+    }
+    ASSERT_TRUE(feedLand(policy, kLandBandV) == BatteryAlertAction::Emergency);
+}
+
+TEST(short_dip_into_land_band_raises_no_emergency)
+{
+    // A 1.5 s sag (a flip, a hard climb), then back above land_v, twice.
+    // 1.5 s の低下（フリップ、強い上昇）の後に land_v より上へ戻る、を 2 回。
+    BatteryAlertPolicy policy;
+    for (int round = 0; round < 2; ++round) {
+        for (int i = 0; i < 15; ++i) {
+            ASSERT_TRUE(feedLand(policy, kLandBandV) != BatteryAlertAction::Emergency);
+        }
+        ASSERT_TRUE(feedLand(policy, kAboveLandV) != BatteryAlertAction::Emergency);
+    }
+}
+
+TEST(below_critical_is_still_immediate_with_land_band)
+{
+    BatteryAlertPolicy policy;
+    ASSERT_TRUE(feedLand(policy, kCriticalVoltageV) == BatteryAlertAction::Emergency);
+}
+
+TEST(three_argument_update_has_no_land_band)
+{
+    // The previous behaviour: 3.2 V is only the warning band, however long it lasts.
+    // 従来の動作: 3.2 V は何秒続いても警告帯でしかない。
+    BatteryAlertPolicy policy;
+    ASSERT_EQ(feed(policy, kLandBandV, 600).emergencies, 0);
+}
+
+// Real flights 2026-12-01, pack voltage under load at 1 Hz from arm (status.csv), each sample
+// held for 10 updates (10 Hz). Flight 2 browned out in the air shortly after its last sample.
+// 実飛行 2026-12-01。ARM からの負荷時パック電圧 1 Hz（status.csv）。各サンプルを 10 回（10 Hz）保持する。
+// 飛行 2 は最後のサンプルの少し後に空中でブラウンアウトした。
+static const float kFlight1V[] = {3.480f, 3.400f, 3.384f, 3.376f, 3.368f, 3.360f, 3.368f, 3.360f};
+static const float kFlight2V[] = {
+    3.472f, 3.352f, 3.336f, 3.320f, 3.312f, 3.312f, 3.296f, 3.304f, 3.288f, 3.288f, 3.280f,
+    3.280f, 3.272f, 3.264f, 3.272f, 3.264f, 3.248f, 3.256f, 3.240f, 3.248f, 3.240f, 3.232f,
+    3.224f, 3.224f, 3.216f, 3.192f, 3.200f, 3.176f, 3.192f, 3.152f, 3.168f};
+
+// Update index of the first EMERGENCY, or -1. / 最初の EMERGENCY の更新番号、無ければ -1。
+static int firstEmergency(const float* trace, int samples)
+{
+    BatteryAlertPolicy policy;
+    for (int i = 0; i < samples * 10; ++i) {
+        if (feedLand(policy, trace[i / 10]) == BatteryAlertAction::Emergency) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+TEST(real_flight_1_does_not_land)
+{
+    ASSERT_EQ(firstEmergency(kFlight1V, 8), -1);
+}
+
+TEST(real_flight_2_lands_well_before_the_brownout)
+{
+    // Sustained below 3.25 V from the 19th sample (3.240 V, 18 s): EMERGENCY 2 s later, at 20 s,
+    // about 11 s before the last logged sample (3.152 V), leaving time for a 2 s landing.
+    // 19 番目のサンプル（3.240 V、18 s）から 3.25 V を下回り続ける: 2 s 後の 20 s に EMERGENCY。
+    // 最後のログ（3.152 V）の約 11 s 前で、2 s の着陸に間に合う。
+    ASSERT_EQ(firstEmergency(kFlight2V, 31), 18 * 10 + BatteryAlertPolicy::kLandSustainUpdates - 1);
+}
+
 int main()
 {
     printf("=== sf::BatteryAlertPolicy unit tests ===\n");
@@ -241,6 +325,12 @@ int main()
     run_chattering_with_every_third_update_critical_is_bounded();
     run_reentry_waits_for_the_minimum_spacing();
     run_full_recovery_clears_both_latches();
+    run_land_band_raises_emergency_after_two_seconds();
+    run_short_dip_into_land_band_raises_no_emergency();
+    run_below_critical_is_still_immediate_with_land_band();
+    run_three_argument_update_has_no_land_band();
+    run_real_flight_1_does_not_land();
+    run_real_flight_2_lands_well_before_the_brownout();
 
     printf("\n=== Results: %d run, %d passed, %d failed ===\n",
            tests_run, tests_passed, tests_failed);

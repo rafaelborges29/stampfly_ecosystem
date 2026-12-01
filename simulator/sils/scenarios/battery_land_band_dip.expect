@@ -1,0 +1,8 @@
+# battery_land_band_dip.expect — a 1.5 s sag into the landing band does not land the craft
+# 1.5 s の着陸帯への低下では着陸しない
+#
+exit 0
+log_contains any "Transition: TAKEOFF → FLYING"
+log_absent any "Battery emergency"
+log_absent any "Transition: FLYING → LANDING"
+metric alt_mean > 0.3 in 17.0 20.0

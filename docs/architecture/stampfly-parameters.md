@@ -518,6 +518,7 @@ PID は時定数形式（Kp/Ti/Td）を使用する（「PID 表記の違い」�
 | `safety.comm.timeout_ms` | 500 | ms | 通信途絶（コムロス）タイムアウト |
 | `safety.battery.low_v` | 3.4 | V | バッテリー低電圧警告 |
 | `safety.battery.usb_v` | 3.3 | V | USB給電判定電圧 |
+| `safety.battery.land_v` | 3.25 | V | この電圧を 2 s 下回り続けたら着陸（負荷時ブラウンアウト ~3.1 V 対策。3.0 V 未満は即時） |
 
 ---
 
@@ -1023,3 +1024,4 @@ Parameter namespace: `safety.*`
 | `safety.comm.timeout_ms` | 500 | ms | Communication-loss timeout |
 | `safety.battery.low_v` | 3.4 | V | Battery low-voltage warning |
 | `safety.battery.usb_v` | 3.3 | V | USB-power detection voltage |
+| `safety.battery.land_v` | 3.25 | V | Land when below this for 2 s (guards the ~3.1 V brownout under load; below 3.0 V lands at once) |

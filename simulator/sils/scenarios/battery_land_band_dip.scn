@@ -1,0 +1,21 @@
+# battery_land_band_dip.scn — a 1.5 s sag into the landing band while FLYING: no landing
+#                             FLYING 中の 1.5 s の着陸帯への低下: 着陸しない
+#
+# Counterpart of battery_land_band_flying.scn: the pack is held at 3.20 V for only 1.5 s (a flip or
+# a hard climb sags a healthy pack like this), then released to the battery model. Spec under test:
+# shorter than kLandSustainUpdates (2 s) the landing band raises no EMERGENCY; the craft keeps flying.
+#
+# battery_land_band_flying.scn の対: 電池を 3.20 V に 1.5 s だけ保ち（フリップや強い上昇で健全な電池も
+# この程度下がる）、その後電池モデルへ戻す。検証する仕様: kLandSustainUpdates（2 s）より短い着陸帯は
+# EMERGENCY を出さず、機体は飛び続ける。
+#
+# Run: sf sils scenario simulator/sils/scenarios/battery_land_band_dip.scn --target vehicle --duration 20000000
+#
+#  <t>  ch        <thr> <roll> <pitch> <yaw> <arm> <hold_ms> <rate_hz> <alt>
+   0    rc         2048  2048   2048    2048  0     6000      50                       # A: boot at rest — calibration completes
+   +    rc         2048  2048   2048    2048  0     1500      50        1              # B: ALT switch ON while DISARMED (to 7.5 s)
+   +    rc         2048  2048   2048    2048  1     5500      50        1              # C: ARM in ALT_HOLD (7.5 s), auto-takeoff, FLYING at about 9.2 s, hover (to 13.0 s)
+   +    battery    3.20                                                                # D: 13.0 s — the pack sags into the landing band
+   +    rc         2048  2048   2048    2048  1     1500      50        1              # E: 1.5 s of sag (to 14.5 s)
+   +    battery    model                                                               # F: 14.5 s — the sag ends
+   +    rc         2048  2048   2048    2048  1     5500      50        1              # G: hover on (to 20.0 s)
