@@ -30,3 +30,4 @@ test_yaw_heading_landing
 test_takeoff_hold_target
 test_param_boot_notice
 test_policy_net
+test_throw_catch

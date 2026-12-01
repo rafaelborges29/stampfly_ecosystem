@@ -63,6 +63,7 @@ if(SILS_BUILD_CORES_SMOKE OR SILS_BUILD_RTOS_SMOKE)
     ${VN}/components/sf_estimator/tilt_consistency.cpp        # attitude-vs-gravity monitor on the ground (imu_task)
     ${VN}/components/sf_calibration/calibration.cpp           # boot gyro/accel bias calib (imu_task)
     ${VN}/components/sf_failsafe/failsafe.cpp                 # ImuAnomalyDetector (imu_task, 400Hz impact/gyro)
+    ${VN}/components/sf_policy/throw_policy_weights.cpp       # hand throw: learned catch policy weights (control_task)
     ${VN}/components/sf_core/params.cpp
     ${VN}/components/sf_core/log_sink.cpp                       # the log sink: the flight-log glue (emu_flightlog_vehicle.cpp) reads its WiFi exit as the text_log stream
     ${SILS_COMPAT}/nvs_shim.cpp
@@ -103,6 +104,7 @@ if(SILS_BUILD_CORES_SMOKE OR SILS_BUILD_RTOS_SMOKE)
     ${VN}/components/sf_takeoff_landing/include
     ${VN}/components/sf_calibration/include
     ${VN}/components/sf_failsafe/include
+    ${VN}/components/sf_policy/include
   )
   # SILS always builds the research SNN (the firmware's CONFIG_SF_ENABLE_SNN, which
   # defaults to n on the vehicle) so estimator.type=2 / controller.type=1 keep working.

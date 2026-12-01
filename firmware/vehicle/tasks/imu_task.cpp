@@ -1470,9 +1470,14 @@ void ImuTask(void* pvParameters)
         // IMU レートの安全監視（要件§9）: 衝撃/ジャイロ異常をサンプルレートで判定。
         // 「連続2回」= 5ms で実墜落スパイクに十分速い。アラートは system_alert へ、
         // 判断は StateManager。
+        // THROW_READY counts as disarmed here: the throwing hand's push (several g) is not a crash,
+        // and feeding "disarmed" also clears the detector's latches, so a real impact after the
+        // release is still caught. THROW_READY はここでは DISARM 扱い: 投げる手の押し（数 g）は墜落ではない。
+        // 「DISARM」として与えると検出器のラッチも消えるので、リリース後の本物の衝撃は検出される。
+        const sf::FlightState anomaly_state = static_cast<sf::FlightState>(mode_at_wake.state);
         g_imu_anomaly.feedSample(
             imu.accel, imu.gyro,
-            sf::isArmed(static_cast<sf::FlightState>(mode_at_wake.state)));
+            sf::isArmed(anomaly_state) && anomaly_state != sf::FlightState::THROW_READY);
 
         // Process estimator commands from the StateManager transition callbacks
         // (reset / pos-vel reset / bias freeze / recalibrate). Done before predict so a

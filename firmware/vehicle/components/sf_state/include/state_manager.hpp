@@ -298,6 +298,23 @@ public:
     /// @design docs/plans/flip-maneuver-plan.md §4.3 — FLIP → FLYING row  [OK]
     void notifyFlipComplete();
 
+    /// Arm for a hand throw (IDLE_GROUND → THROW_READY): the same pre-arm gates as requestArm(), the
+    /// motors stay off, and `hold_mode` (ALT_HOLD or POS_HOLD) is the mode once the catch completes.
+    /// The craft is armed on the floor (the tilt check needs it level) and then picked up.
+    /// 手投げ用に ARM する（IDLE_GROUND → THROW_READY）: requestArm() と同じ ARM 前判定。モータは止めたまま。
+    /// `hold_mode`（ALT_HOLD / POS_HOLD）は受け止め完了後のモード。床で ARM し（傾き検査に水平が要る）、持ち上げる。
+    bool requestArmForThrow(FlightMode hold_mode);
+
+    /// Release detected (THROW_READY → THROW_CATCH): the learned policy flies from here.
+    /// リリースを検出（THROW_READY → THROW_CATCH）: ここから学習済み方策が飛ばす。
+    void notifyThrowRelease();
+
+    /// Catch complete (THROW_CATCH → FLYING): level and stopped, or the policy's time limit; the
+    /// hold mode captures the present height and position. Applies a deferred battery emergency.
+    /// 受け止め完了（THROW_CATCH → FLYING）: 水平で停止、または方策の制限時間。保持モードが今の高さと位置を
+    /// 取る。保留した電池の EMERGENCY を適用する。
+    void notifyThrowCatchComplete();
+
     /// Notify idle ground/held transition based on ToF
     /// ToFに基づくIDLE地上/手持ち遷移通知
     ///
@@ -594,6 +611,7 @@ private:
     // FLYING 復帰後に既存則を再適用する。FLIP を FLYING 以外へ抜けるとき（DISARM/
     // 衝撃/緊急停止は既に接地するので保留アラートは無意味）はクリアする（transition() 参照）。
     bool     battery_emergency_pending_ = false;
+    uint32_t throw_ready_since_us_      = 0;   ///< entry time of THROW_READY (its timeout) / THROW_READY に入った時刻（タイムアウト用）
 
     // Callback lists
     // コールバックリスト

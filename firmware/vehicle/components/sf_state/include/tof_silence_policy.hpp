@@ -283,6 +283,8 @@ inline constexpr bool toFReinitAllowedInState(FlightState state)
         case FlightState::FLYING:
         case FlightState::LANDING:
         case FlightState::FLIP:
+        case FlightState::THROW_READY:
+        case FlightState::THROW_CATCH:
             return false;
     }
     return false;   // an unknown state value: never reset / 未知の状態値: リセットしない

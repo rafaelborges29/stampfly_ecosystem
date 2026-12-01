@@ -71,6 +71,10 @@ EXIT_INTERRUPTED = 130
 # 離陸がフライトレコーダの最初のデータを待つ時間（送信前）。
 RECORDER_WAIT_S = 3.0
 
+# Reply wait for `throw`: the vehicle answers once it is armed (THROW_READY) [s].
+# `throw` の応答待ち: 機体は ARM（THROW_READY）したら応答する [s]。
+THROW_ARM_TIMEOUT_S = 3.0
+
 # Moves: verb -> help text / 移動: verb -> ヘルプ文
 _MOVE_VERBS = {
     "up": "Move up",
@@ -106,6 +110,23 @@ def register(subparsers: argparse._SubParsersAction) -> None:
              "records it to logs/ and stops after landing)",
     )
     takeoff_parser.set_defaults(func=run_takeoff)
+
+    throw_parser = subparsers.add_parser(
+        "throw",
+        help="Arm for a hand throw (motors off); a learned policy catches it, then POS_HOLD",
+        description="Arm for a hand throw. The vehicle must be on the floor, level. It arms with the "
+                    "motors OFF (LED magenta slow blink): pick it up and throw it. Free fall starts "
+                    "the learned catch policy; once level and still it holds position (POS_HOLD). "
+                    "Not released within 30 s: it disarms. sf emergency cuts the motors. "
+                    "手投げ用に ARM（モータ停止）。持ち上げて投げると学習済み方策が受け止め、POS_HOLD で保持する。",
+    )
+    _add_common_args(throw_parser)
+    throw_parser.add_argument(
+        "--no-log",
+        action="store_true",
+        help="Do not record the flight (default: a background `sf log wifi --flight` records it)",
+    )
+    throw_parser.set_defaults(func=run_throw)
 
     land_parser = subparsers.add_parser(
         "land",
@@ -272,6 +293,19 @@ def run_takeoff(args: argparse.Namespace) -> int:
     if not args.no_log:
         flight_recorder.start(args.ip, RECORDER_WAIT_S)
     return _send_waiting(args, "TAKEOFF", "takeoff", TAKEOFF_TIMEOUT_S, _stop_on_interrupt)
+
+
+def run_throw(args: argparse.Namespace) -> int:
+    """throw: arm with the motors off; replies once armed, the throw itself is the user's.
+
+    throw: モータを止めて ARM する。ARM したら応答し、投げるのは利用者
+    """
+    if not args.no_log:
+        flight_recorder.start(args.ip, RECORDER_WAIT_S)
+    status = _send_waiting(args, "THROW", "throw", THROW_ARM_TIMEOUT_S, None)
+    if status == EXIT_OK:
+        console.print("  Armed, motors off. Pick it up and throw it; it disarms after 30 s if not thrown.")
+    return status
 
 
 def run_land(args: argparse.Namespace) -> int:

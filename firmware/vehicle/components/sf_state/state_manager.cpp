@@ -471,6 +471,53 @@ bool StateManager::requestFlip(FlipDirection direction)
     return true;
 }
 
+/// Hand throw: arm on the floor with the motors off; the catch ends in `hold_mode`.
+/// 手投げ: モータを止めたまま床で ARM する。受け止めは `hold_mode` で終わる。
+bool StateManager::requestArmForThrow(FlightMode hold_mode)
+{
+    if (state_ != FlightState::IDLE_GROUND) {
+        ESP_LOGW(TAG, "Throw rejected: not in IDLE_GROUND (state=%s)", flightStateName(state_));
+        return false;
+    }
+    const ArmBlock block = evaluateArmBlock();
+    if (block != ArmBlock::None) {
+        logArmRejected(block);
+        notify_command.publish({static_cast<uint8_t>(NotifyEvent::ArmRejected),
+                                static_cast<uint32_t>(esp_timer_get_time())});
+        return false;
+    }
+    if (mode_ != hold_mode) {
+        requestModeChange(hold_mode);
+    }
+    ESP_LOGI(TAG, "Throw armed (motors off) - pick the craft up and throw it");
+    throw_ready_since_us_ = static_cast<uint32_t>(esp_timer_get_time());
+    transition(FlightState::THROW_READY);
+    return true;
+}
+
+void StateManager::notifyThrowRelease()
+{
+    if (state_ != FlightState::THROW_READY) {
+        return;
+    }
+    ESP_LOGI(TAG, "Throw released → THROW_CATCH (policy)");
+    transition(FlightState::THROW_CATCH);
+}
+
+void StateManager::notifyThrowCatchComplete()
+{
+    if (state_ != FlightState::THROW_CATCH) {
+        return;
+    }
+    ESP_LOGI(TAG, "Throw caught → FLYING/%s", flightModeName(mode_));
+    transition(FlightState::FLYING);
+    if (battery_emergency_pending_) {
+        battery_emergency_pending_ = false;
+        ESP_LOGE(TAG, "Deferred battery emergency → LANDING");
+        transition(FlightState::LANDING);
+    }
+}
+
 /// @design docs/plans/flip-maneuver-plan.md §4.3 — FLIP → FLYING row  [OK]
 void StateManager::notifyFlipComplete()
 {
@@ -713,7 +760,8 @@ void StateManager::handleImpactAlert(AlertType type)
     // （ImuAnomalyDetector）は FLIP に依存せず、判断側のみが異なる（INV-3: 検出と
     // 判断の分離、architecture.md §4）。それ以外の状態では IMPACT と同じ扱いに
     // フォールスルーする。
-    if (type == AlertType::GYRO_ANOMALY && state_ == FlightState::FLIP) {
+    if (type == AlertType::GYRO_ANOMALY &&
+        (state_ == FlightState::FLIP || state_ == FlightState::THROW_CATCH)) {
         ESP_LOGW(TAG, "Gyro anomaly ignored during %s (commanded rotation)",
                  flightStateName(state_));
         return;
@@ -1001,6 +1049,11 @@ void StateManager::handleBlindLandingTimeout(uint32_t now_us)
     }
 }
 
+/// Longest wait in THROW_READY before the craft disarms itself [us].
+/// THROW_READY で機体が自ら DISARM するまでの最長の待ち [us]。
+static constexpr uint32_t kThrowReadyTimeoutUs = 30u * 1000u * 1000u;
+static constexpr uint32_t kMicrosPerSecond     = 1000u * 1000u;
+
 void StateManager::update(uint32_t now_us)
 {
     // Observe the ToF-silence verdict through the staleness guard EVERY cycle (isToFSilent() also
@@ -1029,6 +1082,15 @@ void StateManager::update(uint32_t now_us)
     // 下向き ToF の出力停止: TOF_SILENT アラートが始めた着陸は、ToF が接地を検出できないとき時間で
     // 終わる（レベル駆動なので毎周期実行する）。
     handleBlindLandingTimeout(now_us);
+
+    // Hand throw: a craft left armed in the hand too long disarms (the motors never ran).
+    // 手投げ: 手の中で ARM されたまま長すぎる機体は DISARM する（モータは一度も回っていない）。
+    if (state_ == FlightState::THROW_READY &&
+        static_cast<int32_t>(now_us - throw_ready_since_us_) > static_cast<int32_t>(kThrowReadyTimeoutUs)) {
+        ESP_LOGW(TAG, "Throw not released within %lu s → DISARM",
+                 static_cast<unsigned long>(kThrowReadyTimeoutUs / kMicrosPerSecond));
+        requestDisarm();
+    }
 
     // Comm-loss failsafe: deferred FLYING → LANDING (requirements §9).
     // 通信断フェイルセーフ: 遅延 FLYING → LANDING（要件§9）。
@@ -1172,7 +1234,8 @@ void StateManager::enterState(FlightState old_state, FlightState new_state)
     if (new_state == FlightState::LANDING) {
         last_landing_end_ = LandingEnd::None;   // the next landing's end is not known yet / 次の着陸の終わり方はまだ分からない
     }
-    if (old_state == FlightState::FLIP && new_state != FlightState::FLYING) {
+    if ((old_state == FlightState::FLIP || old_state == FlightState::THROW_CATCH) &&
+        new_state != FlightState::FLYING) {
         battery_emergency_pending_ = false;
     }
     if (new_state == FlightState::IDLE_GROUND) {

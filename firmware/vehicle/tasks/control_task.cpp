@@ -43,6 +43,8 @@
 #include "config.hpp"
 #include "loop_timing_scope.hpp"      // period / busy-time monitor of this 400Hz loop
 #include "nonfinite_scope.hpp"        // NaN / infinity check of the control path boundaries
+#include "throw_catch.hpp"            // hand throw: release detection + learned catch policy
+#include "throw_policy_weights.hpp"
 
 static const char* TAG = "ControlTask";
 
@@ -60,6 +62,7 @@ static constexpr uint32_t kThrustExcitationPollCycles = 8;
 /// で公開する。ImuTask が推定後に通知して実行を再開させるために accessor 経由で読む。main.cpp から
 /// extern グローバルでなくアクセサで公開する（R3: extern 排除）。
 static TaskHandle_t s_control_handle = nullptr;
+
 
 namespace sf {
 namespace tasks {
@@ -217,7 +220,9 @@ static void processControllerCommands(sf::IController& controller)
 /// blind-descent facts the ImuTask reads. Returns what it published (the log stream records it too).
 /// 制御器の事実を controller_status に発行する（制御器はトピック禁制のコア部品なので、タスク層が運ぶ）:
 /// 誘導、自動離陸の捕捉、フリップの判定と結果、ImuTask が読むToF なし降下の事実。
-static sf::ControllerStatus publishControllerStatus(sf::IController& controller)
+static sf::ControllerStatus publishControllerStatus(sf::IController& controller,
+                                                    bool throw_released = false,
+                                                    bool throw_done = false)
 {
     // Publish the controller's guidance-engaged fact so the API source can release its target when the controller
     // self-cancels guidance (pilot stick movement / mode change) — "the pilot always wins" stays observable to ApiTask
@@ -262,6 +267,8 @@ static sf::ControllerStatus publishControllerStatus(sf::IController& controller)
     status.vertical_rise_m      = controller.verticalRiseM();   // ToF health tracker (ImuTask) / ToF 健全性トラッカー（ImuTask）
     status.position_hold_valid = controller.positionHoldTarget(status.position_hold_ned[0],   // POS_HOLD hold target for ApiTask / ApiTask 用の POS_HOLD 保持目標
                                                                status.position_hold_ned[1]);
+    status.throw_released = throw_released;   // hand throw facts for StateTask / StateTask 用の手投げの事実
+    status.throw_done     = throw_done;
     controller.fillDiagnostics(status);   // thrust excitation state and the control references of the 50 Hz log / 推力励振の状態と 50 Hz の記録用の制御目標
     status.timestamp = static_cast<uint32_t>(esp_timer_get_time());
     sf::controller_status.publish(status);
@@ -291,6 +298,82 @@ static void injectToFFacts(sf::StateEstimate& state, sf::FailsafeStatusGuard& fa
     // 推定器の鉛直状態が自由（接地ホールドで固定されていない）: ImuTask が発行する接地の判定で、
     // ToF 出力停止も織り込み済み。
     state.airborne        = sf::system_status.latest().airborne;
+}
+
+// -----------------------------------------------------------------------------
+// Hand throw (THROW_READY / THROW_CATCH). Motors off in the hand while the release detector watches
+// for free fall; after the release the learned policy (sf_policy) drives the four duties directly,
+// bypassing the controller and the mixer (a deliberate exception on this fork), until it reports
+// the craft level and still; StateTask then enters FLYING and the hold mode takes over.
+// 手投げ（THROW_READY / THROW_CATCH）。手の中ではモータを止め、リリース検出器が自由落下を見る。リリース後は
+// 学習済み方策（sf_policy）が 4 つのデューティを直接かける（制御器とミキサを通らない。このフォークの意図した
+// 例外）。機体が水平で静止したと報告すると、StateTask が FLYING に入り保持モードが引き継ぐ。
+// -----------------------------------------------------------------------------
+static sf::ThrowCatch     s_throw_catch(sf::kThrowPolicyWeights);
+static sf::ReleaseDetector s_throw_release;
+static bool     s_throw_released = false;   ///< latched until the state changes / 状態が変わるまで保持
+static bool     s_throw_catching = false;
+static uint32_t s_throw_last_us  = 0;
+/// A gap longer than this between throw cycles means the throw states were left and entered again.
+/// 手投げの周期の間がこれより長ければ、手投げの状態を出て入り直した。
+static constexpr uint32_t kThrowReentryGapUs = 10000;
+
+/// One cycle of firmware data in the frames the policy was trained on. / 方策が学習した座標系の 1 周期のデータ。
+static sf::ThrowCycle makeThrowCycle(const sf::StateEstimate& state)
+{
+    const sf::SensorSnapshot snapshot = sf::sensor_snapshot.latest();
+    sf::ThrowCycle cycle{};
+    for (int i = 0; i < 3; ++i) {
+        cycle.angular_rate[i]   = state.angular_rate[i];
+        cycle.specific_force[i] = state.specific_force[i];
+    }
+    const float qx = state.attitude[1];
+    const float qy = state.attitude[2];
+    cycle.up              = 1.0f - 2.0f * (qx * qx + qy * qy);   // body z . world z / 機体 z と世界 z の内積
+    cycle.vertical_down   = state.velocity[2];
+    cycle.height          = -state.position[2];
+    cycle.tof_distance    = snapshot.tof_distance;
+    cycle.tof_valid       = snapshot.tof_valid;
+    cycle.tof_timestamp   = snapshot.tof_timestamp;
+    cycle.flow_dx         = snapshot.flow_dx;
+    cycle.flow_dy         = snapshot.flow_dy;
+    cycle.flow_squal      = snapshot.flow_squal;
+    cycle.flow_timestamp  = snapshot.flow_timestamp;
+    cycle.baro_altitude   = snapshot.baro_altitude;
+    cycle.battery_voltage = sf::sensor_power.latest().voltage;
+    cycle.now_us          = static_cast<uint32_t>(esp_timer_get_time());
+    return cycle;
+}
+
+/// Run one cycle of THROW_READY or THROW_CATCH. / THROW_READY か THROW_CATCH の 1 周期を実行する。
+static void runThrowCycle(sf::FlightState flight_state, const sf::StateEstimate& state,
+                          sf::Actuator& actuator, sf::IController& controller, uint8_t sub_mode)
+{
+    const sf::ThrowCycle cycle = makeThrowCycle(state);
+    if (cycle.now_us - s_throw_last_us > kThrowReentryGapUs) {
+        s_throw_release.reset();
+        s_throw_released = false;
+        s_throw_catching = false;
+    }
+    s_throw_last_us = cycle.now_us;
+
+    bool done = false;
+    if (flight_state == sf::FlightState::THROW_READY) {
+        actuator.disarm();   // armed, motors off in the hand / ARM 中だが手の中でモータ停止
+        s_throw_released = s_throw_released || s_throw_release.update(cycle);
+    } else {
+        if (!s_throw_catching) {
+            s_throw_catch.begin(cycle);
+            s_throw_catching = true;
+            ESP_LOGI(TAG, "Throw catch: policy %s engaged", sf::kThrowPolicyId);
+        }
+        float duties[4];
+        s_throw_catch.update(cycle, duties);
+        actuator.applyTestDuties(duties);   // direct duties, no mixer / ミキサを通さない直接のデューティ
+        done = s_throw_catch.done();
+    }
+    const sf::ControllerStatus status = publishControllerStatus(controller, s_throw_released, done);
+    publishLogStream({}, static_cast<uint8_t>(flight_state), sub_mode, status);
 }
 
 void ControlTask(void* pvParameters)
@@ -480,6 +563,12 @@ void ControlTask(void* pvParameters)
             // disarm 中も Data Stream は記録を続ける（制御ゼロのレコード）:
             // 静止時センサノイズやハンドリング等の地上データも解析に必要。
             publishLogStream({}, mode.state, mode.sub_mode, sf::ControllerStatus{});
+            continue;
+        }
+
+        const sf::FlightState flight_state = static_cast<sf::FlightState>(mode.state);
+        if (flight_state == sf::FlightState::THROW_READY || flight_state == sf::FlightState::THROW_CATCH) {
+            runThrowCycle(flight_state, state, actuator, controller, mode.sub_mode);
             continue;
         }
 

@@ -63,7 +63,7 @@ MODE_NAMES = ("STABILIZE", "ALT_HOLD", "POS_HOLD")
 # FlightState (sf_state/flight_state.hpp): ARMED_GROUND..FLIP are armed
 ARMED_STATES = flight_recorder.ARMED_STATES
 STATE_NAMES = ("INIT", "IDLE_GROUND", "IDLE_HELD", "ARMED_GROUND", "TAKEOFF",
-               "FLYING", "LANDING", "FLIP")
+               "FLYING", "LANDING", "FLIP", "THROW_READY", "THROW_CATCH")
 
 # Linux joystick API event: u32 time [ms], s16 value, u8 type, u8 number
 JS_EVENT = struct.Struct("<IhBB")

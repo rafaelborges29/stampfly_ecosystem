@@ -26,10 +26,10 @@ from typing import Optional
 from . import console, paths
 
 # FlightState values that mean "armed" (flight_state.hpp): ARMED_GROUND,
-# TAKEOFF, FLYING, LANDING, FLIP.
+# TAKEOFF, FLYING, LANDING, FLIP, THROW_READY, THROW_CATCH.
 # 「ARM 中」を表す FlightState の値（flight_state.hpp）: ARMED_GROUND・TAKEOFF・
-# FLYING・LANDING・FLIP。
-ARMED_STATES = (3, 4, 5, 6, 7)
+# FLYING・LANDING・FLIP・THROW_READY・THROW_CATCH。
+ARMED_STATES = (3, 4, 5, 6, 7, 8, 9)
 
 LOCK_NAME = ".flight_recorder.pid"       # pid of the running recorder / 実行中レコーダの pid
 READY_NAME = ".flight_recorder.ready"    # exists once data flows / データ受信開始で作られる

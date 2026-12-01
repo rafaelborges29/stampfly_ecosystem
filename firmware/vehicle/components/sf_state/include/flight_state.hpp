@@ -47,11 +47,15 @@ enum class FlightState : uint8_t {
                          // same shape as TAKEOFF/LANDING (flip-maneuver-plan.md
                          // §4.1/§4.3) / 宙返りシーケンス、FLYING からのみ突入 —
                          // TAKEOFF/LANDING と同型（plan §4.1/§4.3）
+    THROW_READY   = 8,   // Armed for a hand throw, motors off, waiting for the release /
+                         // 手投げ用に ARM、モータ停止、リリース待ち
+    THROW_CATCH   = 9,   // Released: the learned policy recovers the craft, then FLYING /
+                         // リリース後: 学習済み方策が機体を立て直し、FLYING へ
 };
 
 /// Number of flight states (for array sizing)
 /// フライト状態数（配列サイズ用）
-constexpr int FLIGHT_STATE_COUNT = 8;
+constexpr int FLIGHT_STATE_COUNT = 10;
 
 /// Get human-readable state name
 /// 状態の名前を取得する
@@ -66,6 +70,8 @@ inline const char* flightStateName(FlightState state)
         case FlightState::FLYING:       return "FLYING";
         case FlightState::LANDING:      return "LANDING";
         case FlightState::FLIP:         return "FLIP";
+        case FlightState::THROW_READY:  return "THROW_READY";
+        case FlightState::THROW_CATCH:  return "THROW_CATCH";
         default:                        return "UNKNOWN";
     }
 }
@@ -144,7 +150,9 @@ inline bool isArmed(FlightState state)
            state == FlightState::TAKEOFF ||
            state == FlightState::FLYING ||
            state == FlightState::LANDING ||
-           state == FlightState::FLIP;
+           state == FlightState::FLIP ||
+           state == FlightState::THROW_READY ||
+           state == FlightState::THROW_CATCH;
 }
 
 /// Whether the CLI `reboot` is accepted in a state: only when disarmed. The restart stops the
@@ -163,7 +171,8 @@ inline bool isAirborne(FlightState state)
     return state == FlightState::TAKEOFF ||
            state == FlightState::FLYING ||
            state == FlightState::LANDING ||
-           state == FlightState::FLIP;
+           state == FlightState::FLIP ||
+           state == FlightState::THROW_CATCH;
 }
 
 }  // namespace sf

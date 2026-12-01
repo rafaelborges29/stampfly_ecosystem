@@ -75,6 +75,8 @@ static const LedPattern kPatternTable[FLIGHT_STATE_COUNT] = {
     { kGreen,     kSolidOn, kSolidOff },  // FLYING:       (overridden by flight-mode colour)
     { kOrange,    kSlowOn,  kSlowOff  },  // LANDING:      orange slow blink/ オレンジ 低速点滅
     { kFlipOrange,kFastOn,  kFastOff  },  // FLIP:         orange fast blink/ 橙(0xFF9933) 高速点滅
+    { kMagenta,   kSlowOn,  kSlowOff  },  // THROW_READY:  magenta slow blink (armed, motors off: throw it) / マゼンタ 低速点滅
+    { kMagenta,   kFastOn,  kFastOff  },  // THROW_CATCH:  magenta fast blink (policy flying) / マゼンタ 高速点滅
 };
 
 // Overlay patterns (priority over the flight-state table, see computeActivePattern):

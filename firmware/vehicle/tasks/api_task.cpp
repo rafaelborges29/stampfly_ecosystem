@@ -127,6 +127,9 @@ constexpr float    kDefaultSpeed   = 0.3f;    // [m/s] guidance approach / 既�
 // 初期化する。上昇が目標に届かないまま時間切れで完了した場合も、機体はその高度を保持する。
 constexpr float    kReachRadiusM   = 0.15f;   // move "reached" tolerance / 到達判定半径
 constexpr uint32_t kTakeoffTimeoutMs = 12000;
+// Wait for StateTask to enter THROW_READY after a `throw` (it polls at 50 Hz) [ms].
+// `throw` の後 StateTask が THROW_READY に入るまでの待ち（50 Hz で見る）[ms]。
+constexpr uint32_t kThrowArmTimeoutMs = 1000;
 constexpr uint32_t kLandTimeoutMs    = 20000;
 constexpr uint32_t kLandConfirmMs    = 500;     // wait for a land from ARMED_GROUND to take effect / ARMED_GROUND からの着陸が効くのを待つ上限
 // Reply for a command whose number is not finite or outside its range.
@@ -412,7 +415,8 @@ bool isArmedState(sf::FlightState state)
 {
     return state == sf::FlightState::ARMED_GROUND || state == sf::FlightState::TAKEOFF ||
            state == sf::FlightState::FLYING || state == sf::FlightState::LANDING ||
-           state == sf::FlightState::FLIP;
+           state == sf::FlightState::FLIP || state == sf::FlightState::THROW_READY ||
+           state == sf::FlightState::THROW_CATCH;
 }
 
 // The flight state seen by the previous watchDisarmEdge() call / 前回の watchDisarmEdge() が見た飛行状態。
@@ -716,6 +720,36 @@ bool hasLandedOrTookOff()
 // 離陸の終わり方が応答を決める: FLYING -> 着陸を発行する、LANDING -> その着陸を待つ、地上 -> "error not flying"。ARMED_GROUND から出した `land` は、機体が地上に降りてから "ok" を返す。
 // その間に TAKEOFF へ移っていたら StateManager が無視しているので、離陸の後でもう一度出す。
 // @design detailed_design.md §3.1 — FLYING -> LANDING / ARMED_GROUND -> IDLE_GROUND (land request) [OK]
+// -----------------------------------------------------------------------------
+// cmdThrow — `throw`: arm for a hand throw (motors off), POS_HOLD once caught. Replies "ok" as soon as
+// the craft is in THROW_READY: pick it up and throw it; the release starts the learned catch.
+// cmdThrow — `throw`: 手投げ用に ARM（モータ停止）、受け止め後は POS_HOLD。THROW_READY に入ったら
+// すぐ "ok" を返す: 持ち上げて投げる。リリースで学習済みの受け止めが始まる。
+// -----------------------------------------------------------------------------
+void cmdThrow()
+{
+    if (currentState() != sf::FlightState::IDLE_GROUND) {
+        reply("error not on ground");
+        return;
+    }
+    if (!sf::system_status.latest().calibrated) {
+        reply("error calibrating - keep the craft still");
+        return;
+    }
+    const char* refusal =
+        armBlockRefusalText(static_cast<sf::ArmBlock>(sf::system_mode.latest().arm_block));
+    if (refusal != nullptr) {
+        reply(refusal);
+        return;
+    }
+    publishApiVerb(sf::ApiCmd::Throw, sf::FlightMode::POS_HOLD);
+    if (!waitUntil(kThrowArmTimeoutMs, [] { return currentState() == sf::FlightState::THROW_READY; })) {
+        reply("error throw not armed");
+        return;
+    }
+    reply("ok");
+}
+
 void cmdLand()
 {
     while (true) {
@@ -2195,6 +2229,7 @@ void processLine(char* line)
 
     if (std::strcmp(line, "takeoff") == 0) { cmdTakeoff(); return; }
     if (std::strcmp(line, "land") == 0)    { cmdLand();    return; }
+    if (std::strcmp(line, "throw") == 0)   { cmdThrow();   return; }
     if (std::strcmp(line, "stop") == 0)    { (void)cmdStop(); return; }
     if (std::strchr(line, '?') != nullptr) { cmdQuery(line); return; }
 

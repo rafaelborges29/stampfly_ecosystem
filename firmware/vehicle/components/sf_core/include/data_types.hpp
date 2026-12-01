@@ -787,6 +787,8 @@ struct ControllerStatus {
     uint8_t  flip_block_reason; // FlipBlockReason — meaningful only when !flip_ready
                                 // FlipBlockReason — flip_ready が false の時のみ意味を持つ
     bool     flip_active;       // the sequencer is running (state FLIP) / 列生成器が進行中
+    bool     throw_released;    // THROW_READY: free fall detected (the hand let go) / 自由落下を検出（手を離した）
+    bool     throw_done;        // THROW_CATCH: level and still, or the policy's time limit / 水平で静止、または制限時間
     bool     flip_done;         // completed OR aborted-then-recovered (state FLIP only)
                                 // 完了 or 打ち切り後回復完了（state FLIP の間のみ意味）
     uint8_t  flip_result;       // FlipResult / FlipResult の値
@@ -1313,6 +1315,7 @@ enum class ApiCmd : uint8_t {
                      // STABILIZE / ACRO のときだけ ARM（CLI の `arm`: ALT_HOLD / POS_HOLD の ARM は自動離陸を始めてしまう）
     SetManualMode = 8,   // set the flight mode in `mode` (STABILIZE / ACRO only; CLI `mode`)
                          // `mode` の飛行モードを設定（STABILIZE / ACRO のみ。CLI の `mode`）
+    Throw     = 9,   // arm for a hand throw in `mode` (ALT_HOLD / POS_HOLD), motors off until the release / 手投げ用に ARM
 };
 
 /// ApiTask → StateTask command / ApiTask → StateTask コマンド

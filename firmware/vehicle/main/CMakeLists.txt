@@ -69,6 +69,7 @@ idf_component_register(
         sf_logger
         sf_notify
         sf_failsafe
+        sf_policy
         sf_takeoff_landing
         sf_calibration
         sf_hal_bmi270

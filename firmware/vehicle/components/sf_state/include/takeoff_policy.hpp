@@ -167,7 +167,10 @@ inline constexpr BatteryEmergencyAction decideBatteryEmergency(const BatteryEmer
 {
     switch (facts.state) {
     case FlightState::FLIP:
+    case FlightState::THROW_CATCH:   // like FLIP: lands once FLYING is back / FLIP と同じく FLYING 復帰後に着陸
         return BatteryEmergencyAction::Defer;
+    case FlightState::THROW_READY:   // held in the hand, motors off: just disarm / 手の中でモータ停止: DISARM するだけ
+        return BatteryEmergencyAction::CutMotors;
     case FlightState::FLYING:
         return BatteryEmergencyAction::Land;
     case FlightState::TAKEOFF:

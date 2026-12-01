@@ -177,7 +177,7 @@ static void registerStateCallbacks(sf::StateManager& manager)
                     // EstimatorCmd::HoldAttitudeCorrection）は解除する必要がある —
                     // ControllerCmd::FlipComplete は意図的に発行しない（上の既存 Reset 経路が
                     // 制御器側を既にカバーする、plan §4.3 FLIP→IDLE_GROUND 行）。
-                    if (from == FlightState::FLIP) {
+                    if (from == FlightState::FLIP || from == FlightState::THROW_CATCH) {
                         sf::estimator_command.publish(
                             {static_cast<uint8_t>(sf::EstimatorCmd::ResumeAttitudeCorrection),
                              now, 0});
@@ -279,6 +279,14 @@ static void registerStateCallbacks(sf::StateManager& manager)
                     {static_cast<uint8_t>(sf::EstimatorCmd::ResumeAttitudeCorrection), now, 0});
                 break;
             }
+            if (from == FlightState::THROW_CATCH) {
+                // Throw caught: the accel-attitude correction paused for the tumble resumes; the
+                // TakeoffComplete below captures the present height and position (the hand-over).
+                // 手投げの受け止め完了: 回転のため止めた加速度による姿勢補正を再開。下の TakeoffComplete が
+                // 今の高さと位置を取る（引き継ぎ）。
+                sf::estimator_command.publish(
+                    {static_cast<uint8_t>(sf::EstimatorCmd::ResumeAttitudeCorrection), now, 0});
+            }
             // Takeoff finished: the controller leaves the auto-takeoff climb and
             // engages the normal mode law (ALT_HOLD captures the current altitude).
             // Published for every mode — a manual STABILIZE takeoff also marks the
@@ -302,6 +310,21 @@ static void registerStateCallbacks(sf::StateManager& manager)
         // 経由の ~20ms 遅れ reset は POS_HOLD 姿勢を劣化させる（architecture §4）。bias 解除は
         // 見送り: ESKF 凍結機構（active_mask）は恒久センサ不在の切り分け用で地上↔飛行トグル用でない
         // ため、バイアス推定は飛行中も単にアクティブのまま。
+        case FlightState::THROW_READY:
+            // Armed in the hand: clear the controller (it is not run until FLYING) and sound the
+            // arm tone. 手の中で ARM: 制御器をクリアし（FLYING まで動かさない）、ARM 音を鳴らす。
+            sf::controller_command.publish(
+                {static_cast<uint8_t>(sf::ControllerCmd::Reset), 0, now, 0});
+            sf::notify_command.publish(
+                {static_cast<uint8_t>(sf::NotifyEvent::ArmTone), now});
+            break;
+        case FlightState::THROW_CATCH:
+            // Released: a tumble and a free fall would mislead the accelerometer attitude
+            // correction, so it pauses like in FLIP. リリース: 回転と自由落下は加速度による姿勢補正を
+            // 誤らせるので、FLIP と同様に止める。
+            sf::estimator_command.publish(
+                {static_cast<uint8_t>(sf::EstimatorCmd::HoldAttitudeCorrection), now, 0});
+            break;
         case FlightState::FLIP:
             // Flip maneuver entry (FLYING → FLIP only — StateManager::requestFlip
             // gates this to C1). Hand the captured direction to the controller's
@@ -929,6 +952,11 @@ void StateTask(void* pvParameters)
             case sf::ApiCmd::Land:
                 g_state_manager.notifyLandingRequest();
                 break;
+            case sf::ApiCmd::Throw:
+                // Hand throw: arm with the motors off; the catch ends in the given hold mode.
+                // 手投げ: モータを止めて ARM。受け止めは指定の保持モードで終わる。
+                g_state_manager.requestArmForThrow(static_cast<sf::FlightMode>(api_cmd.mode));
+                break;
             case sf::ApiCmd::Flip:
                 // The requester (ApiTask cmdFlip) has already read
                 // controller_status.flip_ready (execution conditions C2-C8, plan
@@ -1032,6 +1060,16 @@ void StateTask(void* pvParameters)
             }
         } else if (fs == sf::FlightState::TAKEOFF) {
             updateTakeoff(now_us);   // manual: ToF airborne; auto: 0.5 m captured, or the floor shown for 5 s / 手動: ToF が空中、自動: 0.5 m 捕捉、または床が 5 s 示された
+        } else if (fs == sf::FlightState::THROW_READY) {
+            // ControlTask's release detector (free fall) → the policy takes over.
+            // ControlTask のリリース検出器（自由落下）→ 方策が引き継ぐ。
+            if (sf::controller_status.latest().throw_released) {
+                g_state_manager.notifyThrowRelease();   // → THROW_CATCH
+            }
+        } else if (fs == sf::FlightState::THROW_CATCH) {
+            if (sf::controller_status.latest().throw_done) {
+                g_state_manager.notifyThrowCatchComplete();   // → FLYING
+            }
         } else if (fs == sf::FlightState::FLIP) {
             // Flip sequencer reports completion OR abort-then-recovery the same way
             // (controller_status.flip_done), same shape as takeoff_reached above —

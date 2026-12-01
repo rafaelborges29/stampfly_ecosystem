@@ -45,7 +45,7 @@ FLOAT_NAMES = [
 # FlightState enum order (firmware/vehicle/components/sf_state flight_state.hpp)
 # FlightState の列挙順（ファーム側と一致必須）
 STATE_NAMES = ["INIT", "IDLE_GROUND", "IDLE_HELD", "ARMED_GROUND",
-               "TAKEOFF", "FLYING", "LANDING"]
+               "TAKEOFF", "FLYING", "LANDING", "FLIP", "THROW_READY", "THROW_CATCH"]
 
 
 def register(subparsers: argparse._SubParsersAction) -> None:
