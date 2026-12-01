@@ -51,6 +51,7 @@ _COMMAND_MODULE_NAMES: Tuple[str, ...] = (
     "query",
     "rc",
     "pilot",
+    "policy",
     "lesson",
     "competition",
     "app",
