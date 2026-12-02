@@ -14,6 +14,7 @@ meta.json/schema.json をまとめた zip 1個。整列表/JSONL は `sf log con
 Subcommands:
     list     - List captured flight-log bundles
     wifi     - Capture telemetry via WiFi UDP, saved as a bundle
+    import   - Turn a Hangar flight log (.hangarlog) into a bundle
     check    - Validate a bundle's structure/units (lib/sflog.check_bundle)
     convert  - Convert JSONL<->bundle, or a bundle -> aligned/JSONL CSV
     info     - Show a bundle summary (meta.json + per-stream stats + status-v4 diagnostics); --text: the text log
@@ -139,6 +140,26 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         help="Don't save to file, just display stats",
     )
     wifi_parser.set_defaults(func=run_wifi)
+
+    # --- import ---
+    import_parser = log_subparsers.add_parser(
+        "import",
+        help="Turn a Hangar flight log (.hangarlog) into a bundle",
+        description="Convert a flight recorded by the Hangar desktop app "
+                     "(.hangarlog: the raw Data Stream datagrams) into a "
+                     "StampFly flight-log v1 bundle (.sflog.zip), the same "
+                     "bundle `sf log wifi` writes, for `sf log viz`/`video`.",
+    )
+    import_parser.add_argument(
+        "hangarlog",
+        help="The .hangarlog file (Hangar keeps them in ~/.local/share/hangar/flights)",
+    )
+    import_parser.add_argument(
+        "-o", "--output",
+        help="Output path (default: logs/<name of the .hangarlog>.sflog.zip); "
+             "the same rules as `sf log wifi -o`",
+    )
+    import_parser.set_defaults(func=run_import)
 
     # --- check ---
     check_parser = log_subparsers.add_parser(
@@ -560,6 +581,65 @@ def run_wifi(args: argparse.Namespace) -> int:
     except Exception as e:
         console.error(f"UDP capture failed: {e}")
         return 1
+
+
+def run_import(args: argparse.Namespace) -> int:
+    """Convert a Hangar flight log into a flight-log v1 bundle: its Data
+    Stream datagrams go through the same parser `sf log wifi` uses
+    (tools/log_analyzer/hangar_log.py), so the bundle is the one `sf log
+    wifi` would have written for that flight.
+    Hangar のフライトログを v1 一式に変換する: その Data Stream のデータ
+    グラムを `sf log wifi` と同じパーサに通す（tools/log_analyzer/
+    hangar_log.py）ので、一式はそのフライトを `sf log wifi` が記録した
+    場合と同じになる。
+    """
+    try:
+        sys.path.insert(0, str(paths.root() / "tools" / "log_analyzer"))
+        import hangar_log
+    except ImportError as e:
+        console.error(f"Failed to import hangar_log module: {e}")
+        return 1
+    finally:
+        sys.path.pop(0)
+
+    source = Path(args.hangarlog).expanduser()
+    try:
+        records = hangar_log.read_records(source)
+    except (OSError, ValueError) as e:
+        console.error(str(e))
+        return 1
+
+    # Default name: the .hangarlog's own (flight_<time>), in logs/
+    # 既定の名前: .hangarlog 自身の名前（flight_<日時>）で logs/ に置く
+    default = get_log_dir() / f"{source.stem}.sflog.zip"
+    try:
+        output = _bundle_output_path(args.output, default)
+    except ValueError as e:
+        console.error(str(e))
+        return 1
+
+    capture = hangar_log.to_capture(records)
+    if not capture.packet_count:
+        console.error("The log holds no Data Stream packets: nothing to import")
+        return 1
+    capture.print_stats()
+    capture.save_bundle(
+        str(output),
+        tool_name="sf log import",
+        capture_info={"imported_from": source.name},
+        notes=hangar_log.command_notes(records) or None,
+    )
+    console.success(f"Saved: {output}")
+
+    # Validate it like a fresh capture (see run_wifi)
+    # 新しいキャプチャと同じく検証する（run_wifi 参照）
+    findings = sflog.check_bundle(output)
+    for finding in findings:
+        console.print(str(finding))
+    if not sflog.is_ok(findings):
+        console.error("Bundle failed validation (sf log check) -- see errors above.")
+        return 1
+    return 0
 
 
 def run_check(args: argparse.Namespace) -> int:

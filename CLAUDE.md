@@ -68,6 +68,7 @@ sf flash vehicle -m    # 書き込み後にモニタを開く
 | `sf telemetry` | 50Hzテレメトリのライブ表示。既定=ターミナル、`--web` でブラウザ表示（UDP:5005→SSE）|
 | `sf log list` | ログファイル一覧 |
 | `sf log wifi` | WiFi経由400Hzテレメトリ取得 |
+| `sf log import` | Hangar（デスクトップの地上局アプリ）のフライトログ `.hangarlog` を v1 一式（`.sflog.zip`）に変換 |
 | `sf log convert` | バイナリ→CSV変換 |
 | `sf log info` | ログファイル情報表示 |
 | `sf log stats` | 実機確認用の要約（床の ToF・ループのカウンタ・着陸のモータ停止・回頭・気圧高度・起動の理由）|
