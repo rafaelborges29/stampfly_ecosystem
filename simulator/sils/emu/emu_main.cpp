@@ -23,6 +23,7 @@
  */
 
 #include <cmath>
+#include <csignal>    // SIGINT/SIGTERM end a real-time session cleanly
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -59,6 +60,15 @@ namespace {
 
 sils::Plant g_plant;
 int64_t    g_last_step_us = 0;
+
+// Real-time sessions only: SIGINT/SIGTERM end the run at the next step, through
+// the same shutdown as 'quit' (the flight log is written out). A batch run
+// keeps the default handlers.
+// 実時間セッションのみ: SIGINT/SIGTERM で次のステップに 'quit' と同じ終了処理
+// （フライトログを書き出す）を通って終える。バッチ実行は既定のハンドラのまま。
+volatile std::sig_atomic_t g_stop_signal = 0;
+
+void on_stop_signal(int signum) { g_stop_signal = signum; }
 
 // Start clearance above the resting height [m]: the craft is released this far above the
 // floor and settles onto the ground standoff (Plant::restHeightM()).
@@ -145,9 +155,17 @@ void on_advance(int64_t now_us)
     // stdin排出/HUDが動くようにする。
     sils_realtime_pace(now_us);
     sils_rc_stdin_tick(now_us);
-    if (sils_rc_stdin_quit_requested()) {
-        std::printf("[emu] 'quit' received via RC-over-stdin — shutting down\n");
+    if (sils_rc_stdin_quit_requested() || g_stop_signal != 0) {
+        std::printf(g_stop_signal != 0
+                        ? "[emu] stop signal received — shutting down\n"
+                        : "[emu] 'quit' received via RC-over-stdin — shutting down\n");
         sf::tasks::flush_log_sink();   // lines still in the log sink would be lost by _Exit / シンクに残る行は _Exit で失われる
+        // The flight-log CSVs are buffered: write them out as the normal end
+        // of the run does, or the bundle loses its last seconds.
+        // フライトログの CSV はバッファされている: 通常終了と同じく書き出さないと
+        // 一式が最後の数秒を失う。
+        sils_emu_flightlog_write_gains();
+        sils_emu_flightlog_close();
         std::fflush(stdout);
         std::fflush(stderr);
         // Same rationale as the normal end-of-run _Exit(0) below: the firmware's
@@ -403,6 +421,10 @@ int main(int argc, char** argv)
     // 実行 — プロセスの実stdinを先にdup()する。SILS_EMU_RC_STDIN未設定ならno-op
     // （rc_stdin.hpp 参照）。
     sils_rc_stdin_init();
+    if (sils_realtime_enabled()) {
+        std::signal(SIGINT, on_stop_signal);
+        std::signal(SIGTERM, on_stop_signal);
+    }
 
     const char* model_path =
         (argc > 1) ? argv[1] : "simulator/sils/models/stampfly.xml";

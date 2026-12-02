@@ -24,6 +24,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include "sils_net.h"   // opt-in localhost network: WiFi events / 任意のローカルホスト網
 
 #ifdef __cplusplus
 extern "C" {
@@ -82,6 +83,7 @@ static inline esp_err_t esp_event_handler_register(esp_event_base_t event_base,
                                                    esp_event_handler_t event_handler,
                                                    void* event_handler_arg)
 {
+    if (sils_net_on()) sils_net_event_register(event_base, event_id, (void*)event_handler, event_handler_arg);
     (void)event_base;
     (void)event_id;
     (void)event_handler;
@@ -110,6 +112,7 @@ static inline esp_err_t esp_event_handler_instance_register(
     void* event_handler_arg,
     esp_event_handler_instance_t* instance)
 {
+    if (sils_net_on()) sils_net_event_register(event_base, event_id, (void*)event_handler, event_handler_arg);
     (void)event_base;
     (void)event_id;
     (void)event_handler;

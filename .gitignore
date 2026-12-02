@@ -162,6 +162,7 @@ simulator/sils/viz/out_scn_*/
 # P6 stage 1: `sf sils fly` session bundle (trajectory + param overrides,
 # regenerated every session — see simulator/sils/README.md's `sf sils fly` section)
 simulator/sils/viz/out_fly/
+simulator/sils/viz/out_serve/
 
 # Claude Code worktrees (作業用チェックアウト実体 / working checkouts)
 .claude/worktrees/

@@ -79,6 +79,7 @@ sf flash vehicle -m    # 書き込み後にモニタを開く
 | `sf cal list` | キャリブレーション一覧 |
 | `sf cal gyro/accel/mag` | 各種キャリブレーション |
 | `sf sils regression` | SILS の再確認試験（変更で既存の動作が壊れていないかを自動で確かめる試験）。**既定は最重要の 30 本**（`simulator/sils/scenarios/CORE.txt`）。**全本数は `--all`（main に取り込む前だけ。CI は `--all`）**。`--list` で一覧、`--match <接頭辞>` で変更に関係する分だけ |
+| `sf sils serve` | 機体ファームを実時間で動かし、その WiFi サーバ（8889 API・8890 Data Stream・5005 テレメトリ・TCP CLI 10023）を 127.0.0.1 で公開する。地上局（Hangar・`sf log wifi`）を 127.0.0.1 に向けて実機と同じように飛ばせる。Ctrl-C でフライトログ一式を保存 |
 | `sf sim list/run` | シミュレータ操作 |
 | `sf blocks` | ブロックプログラミングWeb UI（Blockly、--demo でデモモード）|
 

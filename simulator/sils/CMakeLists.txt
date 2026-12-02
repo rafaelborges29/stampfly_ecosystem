@@ -311,6 +311,15 @@ if(SILS_BUILD_EMU)
   # になるので常に列挙して無害。
   set(EMU_WIN_COMPAT_SRCS ${EMU_HOST}/win_stdio_shim.cpp)
 
+  # Opt-in localhost network (SILS_EMU_NET, see net_host.cpp). Its own library
+  # because it needs the REAL host socket headers, which the emulator's include
+  # path shadows with the inert esp_idf_host ones. An OBJECT library: the shim
+  # refers to it weakly, which would not pull it out of a static archive.
+  # 任意のローカルホスト網（SILS_EMU_NET、net_host.cpp 参照）。本物のホストの
+  # ソケットヘッダが要るので別ライブラリにする（エミュレータのインクルード
+  # パスは inert な esp_idf_host のヘッダでそれを隠す）。
+  add_library(sils_net OBJECT ${EMU_HOST}/net_host.cpp)
+
   # All firmware sources under main/tasks/components, EXCLUDING the VL53L3CX
   # vendor docs/ (STM32 CubeIDE examples) and any examples/tests/build output.
   # main/tasks/components の全ソース。VL53 の docs/（STM32例）・examples/test は除外。
@@ -388,7 +397,7 @@ if(SILS_BUILD_EMU)
     ${EMU_HOST} ${SILS_COMPAT} ${CMAKE_CURRENT_SOURCE_DIR}/rtos
     ${CMAKE_CURRENT_SOURCE_DIR}/plant ${CMAKE_CURRENT_SOURCE_DIR}/frames
     ${CMAKE_CURRENT_SOURCE_DIR}/devices ${EMU_FW_INCS})
-  target_link_libraries(emu_vehicle PRIVATE Threads::Threads mujoco)
+  target_link_libraries(emu_vehicle PRIVATE Threads::Threads mujoco sils_net)
   # Same SNN switch as sf_cores above (these executables compile stock_hooks.cpp themselves).
   # 上の sf_cores と同じ SNN の切り替え（これらは stock_hooks.cpp を自前でコンパイルする）。
   target_compile_definitions(emu_vehicle PRIVATE CONFIG_SF_ENABLE_SNN=1)
@@ -502,7 +511,7 @@ if(SILS_BUILD_EMU)
     ${EMU_HOST} ${SILS_COMPAT} ${CMAKE_CURRENT_SOURCE_DIR}/rtos
     ${CMAKE_CURRENT_SOURCE_DIR}/plant ${CMAKE_CURRENT_SOURCE_DIR}/frames
     ${CMAKE_CURRENT_SOURCE_DIR}/devices ${EMU_FW_INCS} ${WS}/main)
-  target_link_libraries(emu_workshop PRIVATE Threads::Threads mujoco)
+  target_link_libraries(emu_workshop PRIVATE Threads::Threads mujoco sils_net)
   # Same SNN switch as sf_cores above (these executables compile stock_hooks.cpp themselves).
   # 上の sf_cores と同じ SNN の切り替え（これらは stock_hooks.cpp を自前でコンパイルする）。
   target_compile_definitions(emu_workshop PRIVATE CONFIG_SF_ENABLE_SNN=1)

@@ -24,6 +24,7 @@
 #include "esp_err.h"
 #include <cstdint>
 #include <cstring>
+#include "sils_net.h"   // opt-in localhost network: AP start event / 任意のローカルホスト網
 
 #ifdef __cplusplus
 extern "C" {
@@ -246,7 +247,7 @@ static inline esp_err_t esp_wifi_set_storage(wifi_storage_t storage)
 /* Set the operating mode / 動作モードを設定する */
 static inline esp_err_t esp_wifi_set_mode(wifi_mode_t mode)
 {
-    (void)mode;
+    if (sils_net_on()) sils_net_wifi_mode((int)mode);
     return ESP_OK;
 }
 
@@ -311,6 +312,7 @@ static inline esp_err_t esp_wifi_set_ps(wifi_ps_type_t type)
 /* Start the Wi-Fi driver / Wi-Fi ドライバを開始する */
 static inline esp_err_t esp_wifi_start(void)
 {
+    if (sils_net_on()) sils_net_wifi_start();
     return ESP_OK;
 }
 

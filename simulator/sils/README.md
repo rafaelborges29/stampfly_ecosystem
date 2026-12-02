@@ -143,6 +143,27 @@ sf sils fly
 
 **第2段の予告:** ブラウザ UI（`sf sils gui` 相当のライブ操縦版）とゲームパッド入力。
 
+### `sf sils serve` — 地上局から SILS を飛ばす（ローカルホスト網）
+
+`sf sils fly` がキーボードで操縦するのに対し、`sf sils serve` は機体ファーム自身の WiFi サーバをこの PC の 127.0.0.1 で実時間に動かす。地上局のアプリやスクリプトは、実機（192.168.10.1）の代わりに 127.0.0.1 へ接続すれば、WiFi 越しの実機と同じように擬似機体を飛ばせる。
+
+```bash
+sf sils build
+sf sils serve                     # Ctrl-C で止めるとフライトログ一式を保存
+hangar --host 127.0.0.1           # 別の端末で。sf log wifi --ip 127.0.0.1 なども同じ
+```
+
+| 口 | 中身 |
+|------|------|
+| UDP 8889 | Tello 式 API（`command`・`takeoff`・`land`・`rc`・`emergency` …）|
+| UDP 8890 | Data Stream（400 Hz の解析ログ。`sf log wifi` と同じもの）|
+| UDP 5005 | 50 Hz テレメトリ（ブロードキャストは 127.0.0.1 へ届ける）|
+| TCP 10023 | CLI（実機の 23 番。特権ポートのため +10000）|
+
+仕組み: 環境変数 `SILS_EMU_NET=1` で、inert なソケットシム（`esp_idf_host/lwip/sockets.h`）が全呼び出しを `esp_idf_host/net_host.cpp` に渡し、127.0.0.1 に bind した本物のホストソケットで実行する。ホストソケットは常にノンブロッキングで、ファームがブロッキングで呼んだ受信は 1 tick ずつ yield して待つ（協調スケジューラを止めない）。SoftAP の起動イベント（`WIFI_EVENT_AP_START`）も届けるので、テレメトリは実機と同じく WiFi 準備完了を待ってから送り始める。`sf sils serve` は `wifi.mode=1`（SoftAP）を必ず設定する。
+
+制約: 実時間セッション専用（データグラムは壁時計で届くため決定論ではない。再確認試験は `SILS_EMU_NET` を設定しない）。電波（損失・遅延・帯域）はモデル化しない。Windows では使えない（ホスト網は POSIX のみ）。実機と同じく、Data Stream のクライアントがいる間は 50 Hz テレメトリが止まる（排他ログ方針）。
+
 ### Python バインディング（pybind11・`stampfly_control`、P5 stage 1）
 
 **目的:** ファームの C++ 制御則（`firmware/vehicle/components/sf_controller_pid/include/pid.hpp` の `sf::PID`）と、その Python 再実装（`tools/log_analyzer/rate_sysid.py` の `replay_pid()` 等）は、これまで「手で同期を保つ」運用だった ── pid.hpp が変わっても両者が一致し続ける保証が構造的になく、同期ドリフトのリスクがあった。本バインディングは pid.hpp を**無改変**でコンパイルし `stampfly_control.PID` として Python から直接呼べるようにすることで、翻訳ではなく本物の C++ 実装そのものを実行し、この手動同期リスクを解消する。
@@ -278,6 +299,27 @@ Matches `sf rc`'s keyboard-mode conventions (`lib/sfcli/commands/rc.py`) as clos
 **`--param NAME=VALUE`:** same mechanism as `sf sils scenario --param` (temporary override, never touches the SSOT).
 
 **Coming in stage 2:** a browser UI (a live-piloting counterpart to `sf sils gui`) and gamepad input.
+
+### `sf sils serve` — fly the SILS from a ground station (localhost network)
+
+Where `sf sils fly` takes the keyboard, `sf sils serve` runs the vehicle firmware's own WiFi servers on this PC's 127.0.0.1, in real time. A ground-station app or script that connects to 127.0.0.1 instead of the drone (192.168.10.1) flies the emulated vehicle exactly as it would the real one over WiFi.
+
+```bash
+sf sils build
+sf sils serve                     # Ctrl-C stops it and saves the flight-log bundle
+hangar --host 127.0.0.1           # in another terminal; likewise sf log wifi --ip 127.0.0.1
+```
+
+| Port | What |
+|------|------|
+| UDP 8889 | Tello-style API (`command`, `takeoff`, `land`, `rc`, `emergency`, ...) |
+| UDP 8890 | Data Stream (the 400 Hz analysis log, the one `sf log wifi` records) |
+| UDP 5005 | 50 Hz telemetry (the broadcast is delivered to 127.0.0.1) |
+| TCP 10023 | CLI (port 23 on the drone; privileged ports move up by 10000) |
+
+How it works: with `SILS_EMU_NET=1` the inert socket shim (`esp_idf_host/lwip/sockets.h`) hands every call to `esp_idf_host/net_host.cpp`, which runs it on a real host socket bound to 127.0.0.1. Host sockets are always non-blocking; a receive the firmware made blocking waits by yielding one tick at a time, so it never stalls the cooperative scheduler. The SoftAP start event (`WIFI_EVENT_AP_START`) is delivered too, so the telemetry waits for WiFi and then starts, as on the drone. `sf sils serve` always sets `wifi.mode=1` (SoftAP).
+
+Limits: real-time sessions only (datagrams arrive on the wall clock, so a run is not deterministic; the regression scenarios never set `SILS_EMU_NET`). The radio (loss, latency, bandwidth) is not modelled. Not on Windows (the host network is POSIX only). As on the drone, the 50 Hz telemetry stops while a Data Stream client is connected (the exclusive-log policy).
 
 ### Python bindings (pybind11, `stampfly_control`, P5 stage 1)
 

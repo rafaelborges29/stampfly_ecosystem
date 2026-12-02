@@ -30,6 +30,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
+#include "sils_net.h"   // opt-in localhost network hooks / 任意のローカルホスト網
 
 // struct timeval: on Windows (MinGW) we self-define it here rather than
 // pulling <sys/time.h>, so this shim stays self-contained and never clashes
@@ -165,15 +166,40 @@ static inline const char* inet_ntop(int af, const void* src, char* dst, socklen_
 static inline int inet_pton(int af, const char* src, void* dst)
 { (void)af; struct in_addr a; int ok = inet_aton(src, &a); *(uint32_t*)dst = a.s_addr; return ok; }
 
-// --- inert socket calls -----------------------------------------------------
+// --- opt-in localhost network (SILS_EMU_NET): hooks in sils_net.h ----------
+
+// Fill an lwip sockaddr_in from a host address (for recvfrom/accept).
+// ホストのアドレスから lwip の sockaddr_in を埋める（recvfrom/accept 用）。
+static inline void sils_net_fill_address(struct sockaddr* to, socklen_t* length,
+                                         uint32_t ip_be, uint16_t port_be)
+{
+    if (!to || !length || *length < sizeof(struct sockaddr_in)) return;
+    struct sockaddr_in a; memset(&a, 0, sizeof(a));
+    a.sin_len = sizeof(a); a.sin_family = AF_INET; a.sin_port = port_be; a.sin_addr.s_addr = ip_be;
+    memcpy(to, &a, sizeof(a)); *length = sizeof(a);
+}
+static inline uint32_t sils_net_ip(const struct sockaddr* a)
+{ return a ? ((const struct sockaddr_in*)a)->sin_addr.s_addr : 0; }
+static inline uint16_t sils_net_port(const struct sockaddr* a)
+{ return a ? ((const struct sockaddr_in*)a)->sin_port : 0; }
+
+// --- socket calls: inert, or the localhost network when SILS_EMU_NET is set --
+// ソケット呼び出し: inert、または SILS_EMU_NET 設定時はローカルホスト網
 static inline int socket(int domain, int type, int protocol)
-{ (void)domain; (void)type; (void)protocol; static int next = 3; return next++; }
-static inline int bind(int s, const struct sockaddr* a, socklen_t l) { (void)s; (void)a; (void)l; return 0; }
-static inline int connect(int s, const struct sockaddr* a, socklen_t l) { (void)s; (void)a; (void)l; return 0; }
-static inline int listen(int s, int backlog) { (void)s; (void)backlog; return 0; }
-static inline int setsockopt(int s, int lvl, int opt, const void* v, socklen_t l) { (void)s; (void)lvl; (void)opt; (void)v; (void)l; return 0; }
+{ (void)domain; (void)protocol;
+  if (sils_net_on()) return sils_net_socket(type);
+  static int next = 3; return next++; }
+static inline int bind(int s, const struct sockaddr* a, socklen_t l)
+{ (void)l; return sils_net_on() ? sils_net_bind(s, sils_net_ip(a), sils_net_port(a)) : 0; }
+static inline int connect(int s, const struct sockaddr* a, socklen_t l)
+{ (void)l; return sils_net_on() ? sils_net_connect(s, sils_net_ip(a), sils_net_port(a)) : 0; }
+static inline int listen(int s, int backlog)
+{ return sils_net_on() ? sils_net_listen(s, backlog) : 0; }
+static inline int setsockopt(int s, int lvl, int opt, const void* v, socklen_t l)
+{ return sils_net_on() ? sils_net_setsockopt(s, lvl, opt, v, l) : 0; }
 static inline int getsockopt(int s, int lvl, int opt, void* v, socklen_t* l) { (void)s; (void)lvl; (void)opt; (void)v; (void)l; return 0; }
-static inline int shutdown(int s, int how) { (void)s; (void)how; return 0; }
+static inline int shutdown(int s, int how)
+{ return sils_net_on() ? sils_net_shutdown(s, how) : 0; }
 // FIXED 3-arg signature by design (matches every call site in this codebase:
 // fcntl(fd, F_GETFL, 0) / fcntl(fd, F_SETFL, flags)). The real libc fcntl()
 // is variadic — int fcntl(int, int, ...) — so if a TU ALSO includes the real
@@ -185,9 +211,12 @@ static inline int shutdown(int s, int how) { (void)s; (void)how; return 0; }
 // macro-rename trick (tried and confirmed broken: renaming via #define still
 // re-declares the target under the real declaration's linkage/exception-spec,
 // which mismatches ours). See the F_GETFL comment above for the "don't also
-// include <fcntl.h>" rule this implies.
-static inline int fcntl(int s, int cmd, int arg) { (void)s; (void)cmd; (void)arg; return 0; }
-static inline int lwip_close(int s) { (void)s; return 0; }
+// include <fcntl.h>" rule this implies. With the network on, net_host.cpp
+// records O_NONBLOCK for the descriptor (its host socket is always non-blocking).
+static inline int fcntl(int s, int cmd, int arg)
+{ return sils_net_on() ? sils_net_fcntl(s, cmd, arg) : 0; }
+static inline int lwip_close(int s)
+{ return sils_net_on() ? sils_net_close(s) : 0; }
 #define closesocket(s) lwip_close(s)
 // ESP-IDF's lwip publishes POSIX names (LWIP_POSIX_SOCKETS_IO_NAMES); firmware
 // calls bare close(sock). Map it to the inert lwip_close so a fake socket fd is
@@ -215,19 +244,40 @@ static inline int lwip_close(int s) { (void)s; return 0; }
 // シナリオ注入 drain）。パークせず 1 tick yield して「データなし」を返す。
 // ブロッキング呼び出しは従来どおりパーク。
 static inline long recvfrom(int s, void* buf, size_t len, int flags, struct sockaddr* from, socklen_t* fl)
-{ (void)s; (void)buf; (void)len; (void)from; (void)fl;
+{
+  if (sils_net_on()) {
+    uint32_t ip = 0; uint16_t port = 0;
+    const long n = sils_net_recvfrom(s, buf, len, flags, &ip, &port);
+    if (n >= 0) sils_net_fill_address(from, fl, ip, port);
+    return n;
+  }
+  (void)s; (void)buf; (void)len; (void)from; (void)fl;
   vTaskDelay((flags & MSG_DONTWAIT) ? 1 : SILS_SOCK_BLOCK_TICKS); errno = EAGAIN; return -1; }
 static inline long recv(int s, void* buf, size_t len, int flags)
-{ (void)s; (void)buf; (void)len;
+{
+  if (sils_net_on()) return sils_net_recvfrom(s, buf, len, flags, NULL, NULL);
+  (void)s; (void)buf; (void)len;
   vTaskDelay((flags & MSG_DONTWAIT) ? 1 : SILS_SOCK_BLOCK_TICKS); errno = EAGAIN; return -1; }
 static inline int accept(int s, struct sockaddr* a, socklen_t* l)
-{ (void)s; (void)a; (void)l; vTaskDelay(SILS_SOCK_BLOCK_TICKS); errno = EAGAIN; return -1; }
+{
+  if (sils_net_on()) {
+    uint32_t ip = 0; uint16_t port = 0;
+    const int c = sils_net_accept(s, &ip, &port);
+    if (c >= 0) sils_net_fill_address(a, l, ip, port);
+    return c;
+  }
+  (void)s; (void)a; (void)l; vTaskDelay(SILS_SOCK_BLOCK_TICKS); errno = EAGAIN; return -1; }
 
-// Senders — pretend success (dropped on the wire).
+// Senders — pretend success (dropped on the wire), or send on localhost.
+// 送信 — 成功を装う（電線上で破棄）、またはローカルホストへ送る。
 static inline long sendto(int s, const void* buf, size_t len, int flags, const struct sockaddr* to, socklen_t tl)
-{ (void)s; (void)buf; (void)flags; (void)to; (void)tl; return (long)len; }
+{ (void)tl;
+  if (sils_net_on()) return sils_net_sendto(s, buf, len, flags, to != NULL, sils_net_ip(to), sils_net_port(to));
+  (void)s; (void)buf; (void)flags; (void)to; return (long)len; }
 static inline long send(int s, const void* buf, size_t len, int flags)
-{ (void)s; (void)buf; (void)flags; return (long)len; }
+{
+  if (sils_net_on()) return sils_net_sendto(s, buf, len, flags, 0, 0, 0);
+  (void)s; (void)buf; (void)flags; return (long)len; }
 
 #ifdef __cplusplus
 }

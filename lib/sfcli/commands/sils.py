@@ -25,6 +25,9 @@ Subcommands:
   sysid-gate Model-match check: forward model of the plant vs SILS truth and vs real
              flip/hover logs (simulation-policy.md §5; distinct from the "gate" milestone check)
   fly        Real-time keyboard-piloted SILS flight (P6 stage 1)
+  serve      Run the vehicle in real time on this PC's network (127.0.0.1), so a ground
+             station (Hangar, `sf log wifi`, a Tello script) flies it as it would the
+             real drone over WiFi
   compare    Side-by-side ESKF vs complementary video (P4/P6)
   gui        Launch the SILS Web GUI (scenarios, graphs, 3D playback)
 """
@@ -36,6 +39,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -576,6 +580,28 @@ def register(subparsers: argparse._SubParsersAction) -> None:
                         "emulator process ends on its own if you exceed this before "
                         "landing/quitting yourself")
     p.set_defaults(func=run_fly)
+
+    # Serve: the firmware's own WiFi servers (API 8889, Data Stream 8890, the
+    # 5005 telemetry broadcast, the TCP CLI) on 127.0.0.1, in real time.
+    # serve: ファーム自身の WiFi サーバ（8889 API、8890 Data Stream、5005 テレメトリ、
+    # TCP CLI）を 127.0.0.1 で実時間に動かす。
+    p = sub.add_parser("serve", help="Run the vehicle in real time on 127.0.0.1 for a ground station",
+                       description=(
+                           "Run the real, unmodified vehicle firmware in the SILS in real time, "
+                           "with its WiFi servers on this PC: the Tello API on UDP 8889, the "
+                           "Data Stream on 8890, the 50 Hz telemetry broadcast to 5005 and the "
+                           "TCP CLI on 10023. Point a ground station at 127.0.0.1 instead of "
+                           "192.168.10.1, e.g. `hangar --host 127.0.0.1`. Ctrl-C stops it and "
+                           "saves the flight log."
+                       ))
+    p.add_argument("--param", action="append", dest="params", metavar="NAME=VALUE",
+                   help="override a firmware param for this session only (repeatable). "
+                        "wifi.mode=1 (SoftAP, as the drone runs for WiFi control) is always set")
+    p.add_argument("--duration", type=int, default=3600,
+                   help="max session length in seconds (default 3600)")
+    p.add_argument("--verbose", action="store_true",
+                   help="print the firmware's log (default: only warnings and errors)")
+    p.set_defaults(func=run_serve)
 
     # Regression: run every *.scn that has a matching *.expect (README/TEST_MATRIX
     # "32 scenarios"; the .expect glob is authoritative) and gate on the aggregate.
@@ -3095,3 +3121,102 @@ def _ensure_viz_venv_pandas(py: Path) -> None:
         return
     console.info("Adding pandas to the SILS viz venv (flight-log bundle reader)...")
     subprocess.run([str(py), "-m", "pip", "install", "-q", "pandas"])
+
+
+def _serve_should_print(line: str, verbose: bool) -> bool:
+    """Whether `sf sils serve` shows one line of the emulator's output: the
+    HUD lines never, the firmware's info log only with --verbose.
+    `sf sils serve` がエミュレータの出力 1 行を表示するか: HUD 行は出さず、
+    ファームの INFO ログは --verbose のときだけ。
+    """
+    if line.startswith("STATE "):
+        return False
+    return verbose or not line.startswith("[INFO]")
+
+
+def _raise_keyboard_interrupt(signum, frame) -> None:
+    """SIGTERM ends `sf sils serve` the way Ctrl-C does.
+    SIGTERM でも Ctrl-C と同じく `sf sils serve` を終える。
+    """
+    raise KeyboardInterrupt
+
+
+def run_serve(args: argparse.Namespace) -> int:
+    """Real-time SILS with the firmware's WiFi servers on 127.0.0.1
+    (SILS_EMU_NET, simulator/sils/esp_idf_host/net_host.cpp).
+
+    ファームの WiFi サーバを 127.0.0.1 で動かす実時間 SILS
+    （SILS_EMU_NET、simulator/sils/esp_idf_host/net_host.cpp）。
+    """
+    if sys.platform == "win32":
+        console.error("`sf sils serve` needs a POSIX host (the SILS network is not built on Windows)")
+        return 1
+    bd = _build_dir()
+    exe = bd / _exe("emu_vehicle")
+    if not exe.exists():
+        console.error(f"{exe.name} not built — run 'sf sils build' first")
+        return 1
+    if not os.environ.get("SF_SILS_SKIP_FRESHNESS_CHECK"):
+        _check_build_freshness(exe)
+
+    bundle = _sils_dir() / "viz" / "out_serve"
+    bundle.mkdir(parents=True, exist_ok=True)
+    flightlog_dir = bundle / "flightlog"
+    # SoftAP first, so a --param can still override it.
+    # SoftAP を先に置き、--param で上書きできるようにする。
+    lines = ["wifi.mode 1"]
+    for raw_param in getattr(args, "params", None) or []:
+        name, sep, value = raw_param.partition("=")
+        if not sep:
+            console.warning(f"--param {raw_param!r} — missing '=', expected NAME=VALUE, skipped")
+            continue
+        lines.append(f"{name.strip()} {value.strip()}")
+    override_path = bundle / "params_override.txt"
+    override_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    env = dict(win_run_env(bd), SILS_EMU_REALTIME="1", SILS_EMU_NET="1",
+               SILS_EMU_PARAMS_FILE=str(override_path),
+               SILS_EMU_FLIGHTLOG=str(flightlog_dir))
+    argv = [str(exe), str(_model()), str(int(args.duration * 1e6))]
+
+    console.info("Starting the SILS vehicle on 127.0.0.1 (real time) — Ctrl-C to stop")
+    console.print("  Tello API     UDP 127.0.0.1:8889")
+    console.print("  Data Stream   UDP 127.0.0.1:8890")
+    console.print("  Telemetry     UDP broadcast to 127.0.0.1:5005 (50 Hz)")
+    console.print("  CLI           nc 127.0.0.1 10023")
+    console.print("  Hangar:       hangar --host 127.0.0.1")
+    # Its own session, so Ctrl-C reaches only this command, which then stops
+    # the emulator (the bundle's CSVs survive that, as they survive 'quit').
+    # 独立したセッションで起動し、Ctrl-C はこのコマンドだけが受けてエミュレータを
+    # 止める（一式の CSV は 'quit' と同じくそれでも残る）。
+    try:
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                                errors="replace", bufsize=1, env=env, start_new_session=True)
+    except OSError as e:
+        console.error(f"failed to launch {exe.name}: {e}")
+        return 1
+    signal.signal(signal.SIGTERM, _raise_keyboard_interrupt)
+    try:
+        for raw_line in proc.stdout:
+            line = raw_line.rstrip("\n")
+            if _serve_should_print(line, args.verbose):
+                console.print(f"  {line}")
+        proc.wait()
+    except KeyboardInterrupt:
+        console.print("")
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+    console.success("sf sils serve stopped")
+    zip_path = _finalize_flightlog(
+        flightlog_dir, bundle / f"sils_serve_{datetime.now():%Y%m%dT%H%M%S}.sflog.zip",
+        notes="sf sils serve (real-time SILS on 127.0.0.1)",
+    )
+    if zip_path is not None:
+        console.print(f"  flight log: {zip_path}")
+    return 0
