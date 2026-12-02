@@ -1,9 +1,12 @@
 # tof_silent_stabilize_commloss.expect — STABILIZE flown 21 s with the ToF silent, then comm loss: the descent without a ToF with an old velocity estimate
 # STABILIZE を ToF 出力停止のまま 21 s 飛び、通信が途絶: 古い速度推定のまま ToF なしの降下
+# With the ToF silent the 3 s hover grace is skipped (decideCommLossLanding): the LANDING starts at the COMM_LOST (~30.8 s). Before, the craft climbed 0.19 m (to 1.23 m) during the grace.
+# ToF が出力停止なので 3 s のホバーの猶予を飛ばす（decideCommLossLanding）: LANDING は COMM_LOST（約 30.8 s）で始まる。以前は猶予の間に 0.19 m 上昇した（1.23 m まで）。
 exit 0
 log_contains any "Transition: TAKEOFF → FLYING"
 log_contains any "Downward ToF silent in FLYING/STABILIZE: NO forced landing, fly on"
-log_contains any "Comm lost → LANDING (hover grace elapsed)"
+log_contains any "Comm lost with the ToF silent → LANDING now (no height to hover on)"
+log_absent any "Comm lost → LANDING (hover grace elapsed)"
 log_contains any "Blind landing: ToF silent, velocity loop"
 log_contains any ", calibrated (left floor"
 log_contains any "trusted -"
@@ -12,11 +15,11 @@ log_contains any "Transition: LANDING → IDLE_GROUND"
 log_absent any "Transition: FLYING → LANDING (ToF)"
 log_absent any "touchdown by time"
 log_absent any "emergency DISARM"
-order "NO forced landing, fly on" "Comm lost → LANDING (hover grace elapsed)"
-order "Comm lost → LANDING (hover grace elapsed)" "Blind landing: ToF silent"
+order "NO forced landing, fly on" "Comm lost with the ToF silent → LANDING now"
+order "Comm lost with the ToF silent → LANDING now" "Blind landing: ToF silent"
 order "Blind landing: ToF silent" "Touchdown while the ToF is silent (impact)"
-# The craft flies ~0.65-0.75 m for 21 s with the ToF silent, no rise after the landing starts (LANDING ~33.8 s), on the floor afterwards.
-# ToF 出力停止のまま約 0.65〜0.75 m を 21 s 飛び、着陸が始まった後は上昇せず（LANDING 約 33.8 s）、その後は床の上。
+# The craft flies ~0.65-0.75 m for 21 s with the ToF silent, no rise after the landing starts (LANDING ~30.8 s, peak 1.07 m), on the floor afterwards.
+# ToF 出力停止のまま約 0.65〜0.75 m を 21 s 飛び、着陸が始まった後は上昇せず（LANDING 約 30.8 s、最高 1.07 m）、その後は床の上。
 metric alt_mean > 0.55 in 14.0 30.0
 metric alt_max < 1.2 in 9.5 40.0
 metric alt_max < 0.05 in 39.0 49.0

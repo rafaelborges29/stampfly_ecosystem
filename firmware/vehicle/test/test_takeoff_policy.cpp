@@ -14,7 +14,7 @@
  * Pure logic, no ESP-IDF / FreeRTOS. The cells are the rows of detailed_design.md §3.1 (TAKEOFF -> FLYING manual / auto, TAKEOFF -> IDLE_GROUND, comm loss):
  *  1. decideTakeoff(): manual (ACRO / STABILIZE) x airborne; auto (ALT_HOLD / POS_HOLD) x controller_reached x floor_stays x floor_seen x elapsed (before / at the abort time),
  *     including the LANDING of a latch that does not release (not while the craft is lifting off) and the readings that straddle the ground band (every sample, every 5, 15, 29, 31 and 32 samples).
- *  2. decideCommLossLanding(): every FlightState x grace elapsed or not.
+ *  2. decideCommLossLanding(): every FlightState x grace elapsed or not x ToF silent or not.
  *  2b. landingVerdictCounts(): a touchdown verdict counts only with the stamp of the present LANDING.
  *  3. TakeoffFloorWatch: the positive floor evidence (in band and not rising for the hold time; an invalid sample is neutral; a silent ToF, a reading above the band
  *     or a rise ends or restarts it), and its latch (once the evidence has held, the completion stays blocked until the craft is shown to leave the floor: valid readings above the
@@ -228,8 +228,29 @@ TEST(comm_loss_lands_from_takeoff_and_flying_only_after_the_grace)
         {FlightState::FLIP,         false},   // waits for FLYING / FLYING まで待つ
     };
     for (const Row& row : rows) {
-        ASSERT_TRUE(sf::decideCommLossLanding(row.state, true) == row.lands);
-        ASSERT_TRUE(!sf::decideCommLossLanding(row.state, false));   // before the grace: never / 猶予の前: 決して
+        ASSERT_TRUE(sf::decideCommLossLanding(row.state, true, false) == row.lands);
+        ASSERT_TRUE(!sf::decideCommLossLanding(row.state, false, false));   // before the grace, ToF healthy: never / 猶予の前、ToF 健全: 決して
+    }
+}
+
+TEST(comm_loss_with_the_tof_silent_lands_at_once_from_takeoff_and_flying_only)
+{
+    // No height sensor → the hover holds nothing, so the grace is skipped; the states that land are the same.
+    // 高さのセンサが無い → ホバーは何も保たないので猶予を飛ばす。着陸する状態は同じ。
+    struct Row { FlightState state; bool lands; };
+    const Row rows[] = {
+        {FlightState::INIT,         false},
+        {FlightState::IDLE_GROUND,  false},
+        {FlightState::IDLE_HELD,    false},
+        {FlightState::ARMED_GROUND, false},
+        {FlightState::TAKEOFF,      true},
+        {FlightState::FLYING,       true},
+        {FlightState::LANDING,      false},   // already landing / 既に着陸中
+        {FlightState::FLIP,         false},   // waits for FLYING / FLYING まで待つ
+    };
+    for (const Row& row : rows) {
+        ASSERT_TRUE(sf::decideCommLossLanding(row.state, false, true) == row.lands);   // before the grace / 猶予の前
+        ASSERT_TRUE(sf::decideCommLossLanding(row.state, true, true) == row.lands);    // after it / 猶予の後
     }
 }
 
@@ -740,6 +761,7 @@ int main()
     run_a_latched_takeoff_is_not_landed_while_the_craft_is_lifting_off();
     run_abort_time_is_longer_than_the_controller_backstop_and_the_ordinary_takeoff();
     run_comm_loss_lands_from_takeoff_and_flying_only_after_the_grace();
+    run_comm_loss_with_the_tof_silent_lands_at_once_from_takeoff_and_flying_only();
     run_battery_emergency_in_every_state_with_every_tof_fact();
     run_a_touchdown_verdict_counts_only_with_the_stamp_of_the_present_landing();
     run_floor_watch_needs_a_valid_reading_in_the_band_held_for_the_hold_time();

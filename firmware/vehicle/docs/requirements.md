@@ -241,7 +241,7 @@ Tello SDK 互換 API の `flip l/r/f/b`（宙返り）に対応する（設計�
 |------|------|-----------|
 | 衝撃（加速度） | 3.0G × 連続2回 | 自動DISARM |
 | 異常角速度 | 800 deg/s × 連続2回 | 自動DISARM（状態 FLIP の間は無視。宙返りの回転は墜落ではないため。衝撃 3.0G の判定は FLIP 中も有効） |
-| 通信途絶 | 500ms | ホバリング維持3秒 → 自動着陸 |
+| 通信途絶 | 500ms | ホバリング維持3秒 → 自動着陸（下向き ToF が出力停止のときは猶予なしで即着陸。高さを保てないため） |
 | LiPo低電圧 | ≤3.4V | ブザー警告のみ |
 | LiPo危険電圧 | <3.0V | 空中なら自動着陸（宙返りの間は FLYING に戻った後）。離陸の最中（TAKEOFF）は、健全な下向き ToF が機体は床を離れたと示している（接地の帯 5 cm を超える有効な高さを読んでいる）ときだけ自動着陸し、示していなければすぐモータを止める（DISARM）。床の上で始めた着陸は機体を浮かせうるため。ToF が出力停止のときは自動着陸。地上と着陸中は変化なし |
 | USB給電 | ≤3.3V | ARM禁止 |
@@ -511,7 +511,7 @@ Task mapping for new responsibilities (Failsafe, Takeoff/Landing Manager, etc.) 
 |-----------|-----------|--------|
 | Impact (acceleration) | 3.0G × 2 consecutive | Auto DISARM |
 | Abnormal angular rate | 800 deg/s × 2 consecutive | Auto DISARM (ignored while in state FLIP, since the flip's rotation is not a crash; the 3.0G impact check stays active during FLIP) |
-| Communication loss | 500ms | Hover hold 3s → auto landing |
+| Communication loss | 500ms | Hover hold 3s → auto landing (with the downward ToF silent: land at once, no grace, since no height can be held) |
 | LiPo low voltage | ≤3.4V | Buzzer warning only |
 | LiPo critical voltage | <3.0V | Automatic landing when airborne (after the return to FLYING during a flip). During the takeoff (TAKEOFF) the craft lands only if the healthy downward ToF shows that it is off the floor (valid heights above the 5 cm ground band); without that evidence the motors are cut at once (DISARM), because a landing that starts on the floor can float the craft up. A silent ToF lands. No change on the ground and while landing |
 | USB power | ≤3.3V | ARM prohibited |

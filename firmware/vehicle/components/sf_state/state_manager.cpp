@@ -1136,8 +1136,18 @@ void StateManager::handleCommLossGrace(uint32_t now_us)
     // 猶予経過が TAKEOFF または FLYING なら着陸（decideCommLossLanding()、takeoff_policy.hpp）。TAKEOFF も: 完了しない
     // TAKEOFF（床がまだ支えている機体、ToF が床を示している機体）では、機体が古い目標のままフェイルセーフなしで続いてしまう。
     // LANDING 中はフラグを保留のまま維持（LANDING は既に目的の状態）、FLIP 中は FLYING まで待つ。
-    if (decideCommLossLanding(state_, comm_lost_watch_.isSilent(kCommLossHoverUs))) {
-        ESP_LOGW(TAG, "Comm lost → LANDING (hover grace elapsed)");
+    // While the downward ToF is silent the grace is skipped: the hover holds no height without it (the craft drifts
+    // on the stale throttle), so the landing starts at once (decideCommLossLanding()).
+    // 下向き ToF が出力停止の間は猶予を飛ばす: ToF が無いとホバーは高さを保たない（古いスロットルのまま流れる）ので、
+    // 着陸をすぐに始める（decideCommLossLanding()）。
+    const bool grace_elapsed = comm_lost_watch_.isSilent(kCommLossHoverUs);
+    const bool tof_silent = isToFSilent();
+    if (decideCommLossLanding(state_, grace_elapsed, tof_silent)) {
+        if (grace_elapsed) {
+            ESP_LOGW(TAG, "Comm lost → LANDING (hover grace elapsed)");
+        } else {
+            ESP_LOGW(TAG, "Comm lost with the ToF silent → LANDING now (no height to hover on)");
+        }
         comm_lost_pending_ = false;
         transition(FlightState::LANDING);
     }

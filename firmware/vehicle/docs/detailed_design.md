@@ -241,7 +241,7 @@ v3 設計で 4 つの Topic を予約定義した。実装は後続マイルス�
 | LANDING 滞在中: 電池の EMERGENCY | — | 遷移なし（既に LANDING）。ログ出力のみ |
 | ARMED_GROUND・IDLE_GROUND・IDLE_HELD・INIT 滞在中: 電池の EMERGENCY | — | 遷移なし。通知（ブザー警告）とログのみ。地上で消費されても後の飛行から失われないよう、Failsafe は危険電圧の領域にいる間、約 5 s ごとに再発報する（注14）。ARM 自体は ARM 前判定1が、USB 給電または危険電圧のとき拒否する |
 | 全状態: 電池の WARNING（電圧が低電圧閾値 `low_battery_v`（3.4 V）未満、危険閾値以上） | — | 遷移なし。通知（ブザー）とログのみ |
-| TAKEOFF 滞在中・FLYING 滞在中: **通信断**（`alert: COMM_LOST`、最後の設定点から `comm_timeout_ms` を超えて新しい設定点が来ない） | — | 即時には遷移しない。猶予タイマ（`kCommLossHoverUs` = 3 s、COMM_LOST の時刻印から計る）を起動し、猶予が過ぎたら LANDING へ遷移する（上の TAKEOFF → LANDING 行・FLYING → LANDING 行、`decideCommLossLanding()`）。**モードを問わない**。リンクが復帰してもタイマは取り消さない |
+| TAKEOFF 滞在中・FLYING 滞在中: **通信断**（`alert: COMM_LOST`、最後の設定点から `comm_timeout_ms` を超えて新しい設定点が来ない） | — | 即時には遷移しない。猶予タイマ（`kCommLossHoverUs` = 3 s、COMM_LOST の時刻印から計る）を起動し、猶予が過ぎたら LANDING へ遷移する（上の TAKEOFF → LANDING 行・FLYING → LANDING 行、`decideCommLossLanding()`）。**ただし下向き ToF が出力停止の間は猶予を飛ばし、すぐ LANDING へ遷移する**（猶予の途中で出力停止になったときも、その周期で）: 高さのセンサが無いとホバーは高さを保たず（ACRO / STABILIZE では古いスロットルのまま流れる。SILS `tof_silent_stabilize_commloss` では猶予の 3 s に 0.19 m 上昇して 1.23 m に達した。変更後の最高は 1.07 m）、LANDING の ToF なしの降下は機体を浮かせられないので、待っても得るものが無い（2026-12-02）。**モードを問わない**。リンクが復帰してもタイマは取り消さない |
 | FLIP 滞在中: 通信断 | — | 遷移しない。タイマは起動する。FLIP → FLYING に戻った後、猶予が過ぎていれば LANDING へ遷移する |
 | LANDING 滞在中: 通信断 | — | 遷移なし（既に LANDING）。タイマは地上に戻るまで保留のまま残る。着陸の姿勢は水平化される（INV-2） |
 | ARMED_GROUND・IDLE_GROUND・IDLE_HELD・INIT 滞在中: 通信断 | — | 状態機械は何もしない（遷移も DISARM もしない。空中でないのでタイマも起動しない）。`handleCommLostAlert()` は空中の状態（TAKEOFF・FLYING・LANDING・FLIP）でしかタイマを起動しない |

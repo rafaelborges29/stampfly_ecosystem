@@ -37,7 +37,7 @@
  *         that evidence: the ToF-invalid rule (tof_health_tracker.hpp) ends such a takeoff by a LANDING instead. The DISARM of the pilot in TAKEOFF is the motor cut, and an API `land`
  *         that arrives in TAKEOFF is held by ApiTask until the TAKEOFF has been left (StateManager::notifyLandingRequest ignores TAKEOFF).
  *  2. decideCommLossLanding(): once the grace after COMM_LOST has elapsed, TAKEOFF and FLYING both go to LANDING (covering FLYING alone would let a loss during a
- *     TAKEOFF that never completes keep the craft climbing for ever).
+ *     TAKEOFF that never completes keep the craft climbing for ever). While the downward ToF is silent they go at once: the hover holds no height then.
  *  3. TakeoffFloorWatch: the detection of the positive evidence.
  *  4. landingVerdictCounts(): whether a touchdown verdict of ImuTask ends the LANDING in force (only a verdict judged in that very LANDING does).
  *  5. decideArmedGroundTakeoff() and LiftoffWatch: how ARMED_GROUND ends in TAKEOFF. ALT_HOLD / POS_HOLD: the spool dwell has elapsed. ACRO / STABILIZE: the throttle is past the
@@ -66,7 +66,7 @@
  *         そういう離陸は ToF 無効の規則（tof_health_tracker.hpp）が LANDING で終わらせる。TAKEOFF でのパイロットの DISARM はモータ停止で、
  *         TAKEOFF に届いた API の `land` は、TAKEOFF を抜けるまで ApiTask が保留する（StateManager::notifyLandingRequest は TAKEOFF を無視する）。
  *  2. decideCommLossLanding(): COMM_LOST の猶予が過ぎたら、TAKEOFF も FLYING も LANDING にする（FLYING だけを対象にすると、完了しない TAKEOFF の間に通信が途絶えたとき
- *     機体が上昇し続ける）。
+ *     機体が上昇し続ける）。下向き ToF が出力停止の間はすぐにする: そのときホバーは高さを保たない。
  *  3. TakeoffFloorWatch: 積極的な証拠の検出。
  *  4. landingVerdictCounts(): ImuTask の接地の判定が、有効な LANDING を終わらせるか（その LANDING の中で出された判定だけが終わらせる）。
  *  5. decideArmedGroundTakeoff() と LiftoffWatch: ARMED_GROUND がどう TAKEOFF に至るか。ALT_HOLD / POS_HOLD: スプールの待ちが過ぎた。ACRO / STABILIZE: スロットルが離陸の閾値を超えた、
@@ -132,13 +132,18 @@ inline constexpr TakeoffAction decideTakeoff(const TakeoffFacts& facts)
     return TakeoffAction::Continue;
 }
 
-/// True when the grace after COMM_LOST has elapsed and the state must go to LANDING: TAKEOFF and FLYING, in every flight mode. Other states do not
-/// (LANDING is already it, FLIP defers to FLYING, the ground ends the loss). COMM_LOST の猶予が過ぎ、状態を LANDING にすべきなら true:
-/// TAKEOFF と FLYING、全モード。他の状態は違う（LANDING は既にそれ、FLIP は FLYING まで保留、地上は喪失を終わらせる）。
-/// @design detailed_design.md §3.1 — comm loss: hover 3 s -> LANDING (also from TAKEOFF) [OK]
-inline constexpr bool decideCommLossLanding(FlightState state, bool grace_elapsed)
+/// True when a pending COMM_LOST must now go to LANDING: TAKEOFF and FLYING, in every flight mode, once the hover grace has elapsed, OR at once
+/// while the downward ToF is silent. Without a height sensor the hover holds nothing (in ACRO / STABILIZE the craft keeps the stale throttle and
+/// drifts: SILS tof_silent_stabilize_commloss climbed 0.19 m, to 1.23 m, during the 3 s grace), and the blind descent of the LANDING cannot lift
+/// the craft, so waiting gains nothing. Other states do not (LANDING is already it, FLIP defers to FLYING, the ground ends the loss).
+/// 保留中の COMM_LOST を今 LANDING にすべきなら true: TAKEOFF と FLYING、全モード。ホバーの猶予が過ぎたとき、または下向き ToF が出力停止の間は
+/// すぐに。高さのセンサが無いとホバーは何も保たない（ACRO / STABILIZE では古いスロットルのまま流れる: SILS tof_silent_stabilize_commloss は
+/// 3 s の猶予の間に 0.19 m 上昇して 1.23 m に達した）うえ、LANDING の ToF なしの降下は機体を浮かせられないので、待っても得るものが無い。
+/// 他の状態は違う（LANDING は既にそれ、FLIP は FLYING まで保留、地上は喪失を終わらせる）。
+/// @design detailed_design.md §3.1 — comm loss: hover 3 s -> LANDING (also from TAKEOFF); a silent ToF lands at once [OK]
+inline constexpr bool decideCommLossLanding(FlightState state, bool grace_elapsed, bool tof_silent)
 {
-    return grace_elapsed && (state == FlightState::FLYING || state == FlightState::TAKEOFF);
+    return (grace_elapsed || tof_silent) && (state == FlightState::FLYING || state == FlightState::TAKEOFF);
 }
 
 /// What StateManager does with a battery EMERGENCY alert. 電池の EMERGENCY アラートに StateManager がすること。
