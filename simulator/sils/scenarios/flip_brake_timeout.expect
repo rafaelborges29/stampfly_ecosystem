@@ -15,7 +15,12 @@ log_absent  any "GYRO_ANOMALY → IDLE_GROUND"
 # The rotation was a (nearly) full turn before the timeout hand-off.
 # タイムアウトの引き渡しまでにほぼ1回転している。
 metric flip_roll_deg  > 330 in 22.9 25.5
-order "cmd: land" "Impact detected"
+# No impact at all: not in the flip, and not at the touchdown either, which the landing flare keeps under 3 G
+# (it used to trip the impact cut, so an impact after "land" was allowed; flight_limits.hpp kLandingFlare*).
+# 衝撃は一度も無い: 宙返りでも、着陸のフレアで 3 G 未満になった接地でも（以前は接地が衝撃の遮断に掛かったので、
+# land の後の 1 回は許していた。flight_limits.hpp の kLandingFlare*）。
+log_absent  any "Impact detected"
+order "cmd: land" "Transition: LANDING → IDLE_GROUND"
 order "cmd: flip r" "Flip requested (direction=Right)"
 order "Flip requested (direction=Right)" "Flip complete → FLYING"
 order "Flip complete → FLYING" "cmd: land"

@@ -6,15 +6,13 @@
 # （実機の宙返り・ホバーログに対する順モデル照合）の判定は `sf sils sysid-gate` 側で行う
 # （ここでは判定しない）。
 #
-# Same convention as api_flight.expect (also an API "land" scenario): the
-# autonomous descent's ground contact trips the impact detector → "emergency
-# DISARM" (state_manager.cpp AlertType::IMPACT path), not the smooth stalled-
-# descent "DISARM accepted" text — so this checks "Autonomous landing engaged"
-# + a landed-altitude metric instead of a specific disarm log line.
-# api_flight.expect（同じく API "land"）と同じ流儀: 自動降下の接地は衝突検出器を
-# トリップさせ「emergency DISARM」経路になる（state_manager.cpp の
-# AlertType::IMPACT）— 穏やかな失速降下の「DISARM accepted」文言ではないため、
-# 特定の disarm ログではなく「Autonomous landing engaged」＋着地高度メトリクスで見る。
+# Same convention as api_flight.expect (also an API "land" scenario): this checks "Autonomous landing engaged"
+# + a landed-altitude metric instead of a specific end-of-landing log line. (Before the landing flare of
+# 2026-12-02 the ground contact tripped the impact detector; with it the landing ends by the ToF dead zone,
+# contact 40.4 s at 0.17 m/s, about 1 s later than before, hence the window from 41.0 s.)
+# api_flight.expect（同じく API "land"）と同じ流儀: 着陸の終わりの特定のログではなく「Autonomous landing engaged」＋
+# 着地高度メトリクスで見る（2026-12-02 の着陸のフレアの前は接地が衝撃検出器に掛かった。フレアありでは ToF の不感帯で終わり、
+# 接触は 40.4 s・0.17 m/s で以前より約 1 s 遅いので、窓は 41.0 s から）。
 exit 0
 log_contains any "ARM accepted"
 log_contains any "Takeoff complete"
@@ -41,4 +39,4 @@ metric duty_max < 0.95  in 6.0 24.0
 # "up 65" の登坂余裕(旋回/chirp 前に約 1.2 m へ)により地面には届かないため、24.0 s 以降は duty 上限判定を外す
 # (モデル一致の判定自体は `sf sils sysid-gate` 側、この .expect は正常完走のみを見る旨は冒頭コメントの通り)。
 # Landed and settled by the end of the run. / 実行終了までに着地・整定。
-metric alt_max < 0.05  in 40.0 43.9
+metric alt_max < 0.05  in 41.0 43.9

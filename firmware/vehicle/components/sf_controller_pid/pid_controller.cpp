@@ -1861,12 +1861,35 @@ float PidController::brakeRiseInLanding(float thrust, float climb_rate) const
 /// 確実に降下する — 高度を保つ時間は有界、推力閾値の当て推量も自由落下もない（床は hover の一定割合で 0 でない）。鉛直チャネルのみ整形（INV-1）、姿勢は不変。上限 [N] を返す（地面から離れていれば max_thrust_）。
 /// @design detailed_design.md §3 注8 — near-ground settle assist: the thrust ceiling falls toward a fraction of the hover thrust [OK]
 /// @design architecture.md INV-1 — vertical channel only                                                                         [OK]
-float PidController::landingSettleCeiling(float altitude, float dt)
+float PidController::landingSettleCeiling(float altitude, float descent_rate, float target_rate, float dt)
 {
     if (altitude >= kLandingSettleAltM) {
         return max_thrust_;
     }
-    landing_settle_t_ += dt;
+    // The ramp advances only while the descent has STALLED (slower than kLandingSettleStallFrac of the commanded rate): a
+    // descent that keeps its rate needs no help, and a ceiling falling under it sped the contact up into the 3 G impact cut
+    // (landing_dead_zone: contact 0.338 instead of 0.269 m/s once the ramp began 0.15 s earlier). The time is kept, not reset.
+    // ランプが進むのは降下が「停滞」している間だけ（指令の降下率の kLandingSettleStallFrac より遅い）: 降下率を保つ降下に助けは要らず、
+    // その下に下がる上限は接触を速めて 3 G の衝撃の遮断に入れていた（landing_dead_zone: ランプが 0.15 s 早く始まると接触が 0.269 でなく
+    // 0.338 m/s）。時間は保ち、リセットしない。
+    // It runs BACK while the craft descends again, so a short pause (the flare overshooting its slow rate) does not leave
+    // a falling ceiling behind that accelerates the craft into the floor (SILS landing_dead_zone, D 3400 ms: a pause of
+    // 0.3 s at 0.12 m, then the ceiling held the thrust at 0.324 N and the craft met the floor at 0.275 m/s, 3.6 G).
+    // 機体が再び降下している間は逆に戻す。短い停止（フレアが遅い降下率を行き過ぎた）の後に、機体を床へ加速させる下がった上限を
+    // 残さないため（SILS landing_dead_zone、D 3400 ms: 0.12 m で 0.3 s 止まった後、上限が推力を 0.324 N に抑え、0.275 m/s・3.6 G で接地）。
+    if (descent_rate < kLandingSettleStallFrac * target_rate) {
+        landing_settle_t_ += dt;
+    } else {
+        landing_settle_t_ = fmaxf(landing_settle_t_ - dt, 0.0f);
+    }
+    // No ceiling before the first stall: the ramp starts AT the hover thrust, and a descending craft needs more than the
+    // hover thrust to slow down for the flare (SILS api_flip_pitch: the thrust sat at the ceiling = the hover thrust from
+    // 0.15 m to the floor, and the true descent stayed at 0.26-0.30 m/s instead of slowing to 0.1 m/s; 3.5 G).
+    // 最初の停滞までは上限なし: ランプはホバー推力から始まり、降下中の機体がフレアで減速するにはホバー推力より大きい推力が要る
+    // （SILS api_flip_pitch: 0.15 m から床まで推力が上限 = ホバー推力に張り付き、真の降下は 0.1 m/s に減速せず 0.26〜0.30 m/s のまま。3.5 G）。
+    if (landing_settle_t_ <= 0.0f) {
+        return max_thrust_;
+    }
     // hover -> kLandingSettleThrustFrac x hover over kLandingSettleRampS, the shared ramp (blind_landing.hpp)
     // ホバー推力 -> kLandingSettleThrustFrac × ホバー推力 を kLandingSettleRampS かけて下げる。共有のランプ（blind_landing.hpp）
     return rampedLimit(landing_settle_t_, kLandingSettleRampS, kLandingSettleThrustFrac, hover_thrust_);
@@ -1889,11 +1912,14 @@ float PidController::closedLoopLandingThrust(const StateEstimate& state, float d
     }
     const float altitude = -state.position[2];   // NED z-down → altitude up
     const float vel_up   = -state.velocity[2];   // up-positive / 上正
-    const float thrust_correction = alt_vel_.compute(-landing_descent_rate_, vel_up, dt);
+    // The flare: slower toward the floor, so the contact stays under the 3 G impact cut (sf::landingDescentRate).
+    // フレア: 床に近いほど遅く、接触が 3 G の衝撃の遮断を下回るようにする（sf::landingDescentRate）。
+    const float target_rate = sf::landingDescentRate(altitude, landing_descent_rate_);
+    const float thrust_correction = alt_vel_.compute(-target_rate, vel_up, dt);
 
     float thrust = landingBaseThrust() + thrust_correction;
     thrust = brakeRiseInLanding(thrust, vel_up);   // a LANDING does not rise; the ESKF's climb rate only / LANDING は上昇しない。ESKF の上昇率だけ
-    const float thrust_ceiling = landingSettleCeiling(altitude, dt);
+    const float thrust_ceiling = landingSettleCeiling(altitude, -vel_up, target_rate, dt);
     if (thrust < 0.0f)            thrust = 0.0f;
     if (thrust > thrust_ceiling)  thrust = thrust_ceiling;
     return thrust;
@@ -1990,8 +2016,9 @@ void PidController::onLanding()
     if (phase_ == VerticalPhase::Landing) {
         return;   // already landing (idempotent) / 既に着陸中（冪等）
     }
-    ESP_LOGW(TAG, "Autonomous landing engaged (%.1f m/s descent)",
-             static_cast<double>(landing_descent_rate_));
+    ESP_LOGW(TAG, "Autonomous landing engaged (%.1f m/s descent, %.1f m/s below %.2f m)",
+             static_cast<double>(landing_descent_rate_), static_cast<double>(limits::kLandingFlareRateMps),
+             static_cast<double>(limits::kLandingFlareBottomM));
     // Landing is a VerticalPhase (INV-1) — compute() then descends and keeps pilot
     // attitude (or levels on a stale link). NOT a separate control path.
     // Landing は VerticalPhase（INV-1）— 以後 compute() が降下しつつ姿勢を保つ（リンク

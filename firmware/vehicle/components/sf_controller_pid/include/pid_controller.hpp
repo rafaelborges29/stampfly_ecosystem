@@ -707,7 +707,7 @@ private:
     // toward kLandingSettleThrustFrac·hover over kLandingSettleRampS, so a craft still
     // floating is positively settled within a bounded time — gentle (the velocity loop
     // works under the ceiling) yet decisive (the ceiling falls below ground-effect lift).
-    // landing_settle_t_ accumulates time spent below the altitude trigger (reset by
+    // landing_settle_t_ accumulates time spent STALLED below the altitude trigger and runs back while the craft descends (reset by
     // onLanding / reset()). See pid_controller.cpp Landing branch + detailed_design §3 注8.
     // 近地面の着地アシスト（Landing）。定速降下は接地近傍で地面効果と釣り合い、機体が低い推力のまま高度を保つ。
     // kLandingSettleAltM 未満で推力上限を hover→kLandingSettleThrustFrac·hover へ
@@ -717,7 +717,8 @@ private:
     static constexpr float kLandingSettleAltM      = 0.15f;  // [m] altitude to start the settle ramp / アシスト開始高度
     static constexpr float kLandingSettleThrustFrac = 0.70f; // [-] ceiling floor = frac·hover / 上限の床
     static constexpr float kLandingSettleRampS     = 1.0f;   // [s] ramp duration hover→floor / ランプ時間
-    float landing_settle_t_ = 0.0f;       // [s] time below the settle altitude / アシスト高度未満の経過時間
+    static constexpr float kLandingSettleStallFrac = 0.5f;   // [-] the ramp runs while the descent is slower than this x the commanded rate / 降下が指令の降下率のこの倍より遅い間だけランプが進む
+    float landing_settle_t_ = 0.0f;       // [s] time stalled below the settle altitude / アシスト高度未満で停滞した時間
 
     // Descent without a ToF (Landing phase while state.tof_silent): the altitude estimate and the ToF
     // touchdown detection cannot be trusted, and the ESKF vertical velocity is not usable either
@@ -746,7 +747,7 @@ private:
     float blindLandingThrust(float dt);
     float landingBaseThrust() const;   // base of the closed-loop landing: the hover estimate, bounded by the support reference (calibrated, early estimate or lowered hover estimate) / 閉ループ着陸の基準: ホバー推力の見積もり（支持推力の基準 = 較正値、早い推定、低くしたホバー推力の見積もりで上を抑える）
     float brakeRiseInLanding(float thrust, float climb_rate) const;   // while the craft rises in the LANDING, thrust at most a falling fraction of the support reference / LANDING 中に機体が上昇しているあいだ、推力を支持推力の基準の（下がる）割合以下に
-    float landingSettleCeiling(float altitude, float dt);   // near-ground settle assist: the falling thrust ceiling / 近地面の着地アシスト: 下がる推力の上限
+    float landingSettleCeiling(float altitude, float descent_rate, float target_rate, float dt);   // near-ground settle assist: the falling thrust ceiling / 近地面の着地アシスト: 下がる推力の上限
     float closedLoopLandingThrust(const StateEstimate& state, float dt);   // the ToF-alive descent / ToF 生存中の降下
     float last_thrust_            = 0.0f;    // [-] thrust commanded last cycle (all phases) / 前周期の指令推力（全フェーズ）
     SupportThrustFilter support_filter_;     // means of the commanded thrust and of the upward specific force over the window that opens when the craft

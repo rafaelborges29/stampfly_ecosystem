@@ -154,6 +154,37 @@ inline constexpr float kLandingBaseOverSupportMax = 1.08f;   // [-]
 inline constexpr float kLandingRiseBrakeFrac     = kAltitudeCeilingBrakeFrac;   // [-]
 inline constexpr float kLandingRiseBrakeRampMps  = 0.2f;                        // [m/s]
 
+/// Flare of the closed-loop landing (ToF alive): the commanded descent rate falls LINEARLY with the estimated height from the cruise rate (0.3 m/s) at
+/// kLandingFlareTopM to kLandingFlareRateMps at kLandingFlareBottomM, and stays there to the floor (sf::landingDescentRate). CANDIDATES. Why: at a constant
+/// 0.3 m/s the craft met the floor at 0.33-0.41 m/s, and the 3 G impact cut (Failsafe, 2 samples = 5 ms) disarmed it as an EMERGENCY before any touchdown
+/// detector could (they need the craft still for 0.2-1 s): `sf sils serve` API landings 3.9-4.4 G, real flight 14 at 4.1 G. A soft contact is about 0.2 m/s.
+/// Basis: SILS, 9 landings per setting (landing_dead_zone with the D dwell 3400 / 4000 / 4600 / 5000 ms, api_flight, api_flip_pitch, landing_dead_zone with
+/// ground effect, api_flight with noise n2 seeds 1 and 2), with the settle ceiling of PidController (no ceiling before a stall, timer running back).
+/// Contact speed [m/s] / peak accelerometer [G], worst of the 9 runs that did not end by the stalled-descent path:
+///   before (constant 0.3 m/s): 0.33-0.41 / 4.3-7.9, 8 of 9 ended by the impact cut.
+///   top 0.30, bottom 0.10, 0.10 m/s: 0.19 / 4.8, 1 impact.   top 0.40, bottom 0.10, 0.10 m/s (chosen): 0.18 / 4.9, 1 impact; 0.10 in all 4 dwells, 0.15-0.16 / 2.5 in the API landings.
+///   top 0.30, bottom 0.15: 0.18 / 5.4, 1 impact.             top 0.40, bottom 0.15: 0.18 / 4.9, 1 impact (2.2-2.3 G in the API landings, 3.1 G with seed 1).
+///   top 0.40, bottom 0.15, 0.08 m/s: three of the 4 dwells ended by the stalled-descent path ABOVE the floor (dropped from ~4 cm), so the slow rate stays 0.1.
+/// The remaining impact is the noisy landing: the ToF read 0.09-0.10 m for 0.4 s while the craft fell from 0.08 to 0.04 m, so the estimate saw a stopped
+/// craft and the loop did not brake (contact 0.18 m/s instead of 0.37). With noise n2, seeds 1-8: 3 of 8 ended by the impact cut (0.16-0.18 m/s), against
+/// 2 of 2 before (0.37-0.39 m/s, 5.8-6.8 G). With ground effect the craft floats about 5 cm up at 0.1 m/s and the stalled-descent path ends the landing
+/// there (as designed for the real ground-effect float, detailed_design.md note 7); before, the 0.3 m/s descent pushed through to a 0.13 m/s contact.
+/// The cost: 0.4-1.1 s more per landing (api_flight: 4.4 -> 4.8 s from the `land` to the contact from 1.2 m; landing_dead_zone 2.5 -> 3.6 s from 0.5 m).
+/// 閉ループ着陸（ToF 生存）のフレア: 指令の降下率を、推定の高さ kLandingFlareTopM での巡航（0.3 m/s）から kLandingFlareBottomM での kLandingFlareRateMps まで直線的に下げ、
+/// 床までそのまま（sf::landingDescentRate）。候補値。理由: 一定の 0.3 m/s では 0.33〜0.41 m/s で床に当たり、接地の検出器（0.2〜1 s の静止が要る）より先に 3 G の衝撃の遮断
+/// （Failsafe、2 標本 = 5 ms）が「非常」として DISARM した（`sf sils serve` の API 着陸で 3.9〜4.4 G、実機の飛行 14 で 4.1 G）。柔らかい接触は約 0.2 m/s。
+/// 根拠: SILS、1 設定あたり 9 本の着陸（D の滞留 3400 / 4000 / 4600 / 5000 ms の landing_dead_zone、api_flight、api_flip_pitch、地面効果ありの landing_dead_zone、
+/// ノイズ n2 の seed 1・2 の api_flight）。PidController の着地アシストの上限（停滞の前は上限なし、時間は逆にも戻る）と組み合わせて測った。変更前（一定の 0.3 m/s）は
+/// 9 本中 8 本が衝撃の遮断で終わった（0.33〜0.41 m/s、4.3〜7.9 G）。採用した上端 0.40 m・下端 0.10 m・0.10 m/s: 衝撃 1 本（ノイズ seed 2、0.18 m/s）、滞留 4 本はすべて
+/// 0.10 m/s、API の着陸は 0.15〜0.16 m/s・2.5 G。0.08 m/s は滞留 4 本中 3 本が床の上（約 4 cm）で停滞の経路に終わったので、遅い降下率は 0.1 のまま。残る衝撃は
+/// ノイズありの着陸: 機体が 0.08 から 0.04 m まで落ちる 0.4 s の間 ToF が 0.09〜0.10 m を読み、推定は止まった機体を見てループが減速しなかった（接触は 0.37 でなく 0.18 m/s）。
+/// ノイズ n2 の seed 1〜8 では 8 本中 3 本が衝撃の遮断（0.16〜0.18 m/s）、変更前は 2 本中 2 本（0.37〜0.39 m/s、5.8〜6.8 G）。地面効果ありでは 0.1 m/s の機体が約 5 cm 上に
+/// 浮き、停滞の経路がそこで着陸を終える（実機の地面効果の浮きのための設計どおり、detailed_design.md 注7）。変更前は 0.3 m/s の降下が押し切って 0.13 m/s で接触した。
+/// 代償: 着陸 1 回あたり 0.4〜1.1 s 長い（1.2 m からの api_flight は land から接触まで 4.4 → 4.8 s、0.5 m からの landing_dead_zone は 2.5 → 3.6 s）。
+inline constexpr float kLandingFlareTopM      = 0.40f;   // [m]
+inline constexpr float kLandingFlareBottomM   = 0.10f;   // [m]
+inline constexpr float kLandingFlareRateMps   = 0.10f;   // [m/s] downward / 下向き
+
 /// Downward-ToF silence threshold [us]: no NEW sample for this long = sensor stopped.
 /// CANDIDATE. Basis: the ToF runs at ~30 Hz and the largest interval between samples
 /// measured in flight logs is 67-99 ms, so 0.3 s is three times or more that, while still

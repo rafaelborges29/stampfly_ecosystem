@@ -1110,11 +1110,41 @@ TEST(ramped_limit_is_one_at_the_start_falls_linearly_and_stays_at_the_end_fracti
                 lim::kAltitudeCeilingBrakeFrac * 0.30f, 1e-6f);
 }
 
+TEST(landing_descent_rate_is_the_cruise_rate_high_up_and_flares_linearly_to_0_1_near_the_floor)
+{
+    ASSERT_NEAR(lim::kLandingFlareTopM, 0.40f, 1e-6f);
+    ASSERT_NEAR(lim::kLandingFlareBottomM, 0.10f, 1e-6f);
+    ASSERT_NEAR(lim::kLandingFlareRateMps, 0.10f, 1e-6f);
+    // Above the flare: the cruise rate. / フレアより上: 巡航の降下率。
+    ASSERT_NEAR(sf::landingDescentRate(1.20f, 0.3f), 0.30f, 1e-6f);
+    ASSERT_NEAR(sf::landingDescentRate(0.40f, 0.3f), 0.30f, 1e-6f);
+    // In the flare: linear from 0.3 at 0.40 m to 0.1 at 0.10 m (written out per cell). / フレアの中: 0.40 m の 0.3 から 0.10 m の 0.1 まで直線（セルごと）。
+    ASSERT_NEAR(sf::landingDescentRate(0.31f, 0.3f), 0.24f, 1e-5f);
+    ASSERT_NEAR(sf::landingDescentRate(0.25f, 0.3f), 0.20f, 1e-5f);
+    ASSERT_NEAR(sf::landingDescentRate(0.16f, 0.3f), 0.14f, 1e-5f);
+    // At and below the bottom, and an estimate below the floor: the slow rate. / 下端とその下、床より下の推定: 遅い降下率。
+    ASSERT_NEAR(sf::landingDescentRate(0.10f, 0.3f), 0.10f, 1e-6f);
+    ASSERT_NEAR(sf::landingDescentRate(0.02f, 0.3f), 0.10f, 1e-6f);
+    ASSERT_NEAR(sf::landingDescentRate(-0.05f, 0.3f), 0.10f, 1e-6f);
+    // Never faster than the cruise rate: a cruise slower than the flare rate is kept everywhere. / 巡航より速くしない: フレアより遅い巡航はどこでもそのまま。
+    ASSERT_NEAR(sf::landingDescentRate(1.00f, 0.08f), 0.08f, 1e-6f);
+    ASSERT_NEAR(sf::landingDescentRate(0.20f, 0.08f), 0.08f, 1e-6f);
+    ASSERT_NEAR(sf::landingDescentRate(0.05f, 0.08f), 0.08f, 1e-6f);
+    // Continuous and never rising as the craft descends. / 連続で、降下につれて上がらない。
+    float last = sf::landingDescentRate(0.5f, 0.3f);
+    for (float h = 0.5f; h > -0.05f; h -= 0.001f) {
+        const float rate = sf::landingDescentRate(h, 0.3f);
+        ASSERT_TRUE(rate <= last + 1e-6f && last - rate < 0.002f);
+        last = rate;
+    }
+}
+
 int main()
 {
     printf("=== Blind descent (ToF silent) unit tests ===\n");
 
     run_late_factor_is_one_then_falls_to_zero();
+    run_landing_descent_rate_is_the_cruise_rate_high_up_and_flares_linearly_to_0_1_near_the_floor();
     run_time_limit_leaves_the_fall_after_zero_thrust();
     run_late_fall_starts_after_a_normal_descent_from_the_ceiling();
     run_estimator_rest_is_zero_and_learns_the_offset();

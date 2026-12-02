@@ -332,6 +332,26 @@ inline float brakeRiseThrust(float thrust, float climb_rate, float support_refer
 }
 
 /**
+ * @brief Commanded descent rate of the closed-loop landing at an estimated height: the flare
+ *        推定の高さでの、閉ループ着陸の指令降下率: フレア
+ *
+ * cruise_rate at or above kLandingFlareTopM, falling LINEARLY to kLandingFlareRateMps at kLandingFlareBottomM, kLandingFlareRateMps below it. Never faster
+ * than cruise_rate (a cruise rate already below the flare rate is kept). Downward positive.
+ * kLandingFlareTopM 以上で cruise_rate、kLandingFlareBottomM で kLandingFlareRateMps まで直線的に下がり、その下では kLandingFlareRateMps。cruise_rate より
+ * 速くはしない（巡航がフレアの降下率より遅ければそのまま）。下向きが正。
+ * @param altitude    Estimated height above the floor [m]     床からの推定の高さ [m]
+ * @param cruise_rate Descent rate above the flare [m/s]       フレアより上の降下率 [m/s]
+ */
+inline float landingDescentRate(float altitude, float cruise_rate)
+{
+    const float slow = fminf(limits::kLandingFlareRateMps, cruise_rate);
+    if (altitude >= limits::kLandingFlareTopM)    return cruise_rate;
+    if (altitude <= limits::kLandingFlareBottomM) return slow;
+    const float along = (altitude - limits::kLandingFlareBottomM) / (limits::kLandingFlareTopM - limits::kLandingFlareBottomM);
+    return slow + (cruise_rate - slow) * along;
+}
+
+/**
  * @brief Factor on the thrust t seconds into the descent without a ToF: the late fall.
  *        ToF なしの降下の t 秒後の、推力に掛ける係数（後半の低下）
  *
