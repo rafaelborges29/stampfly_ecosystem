@@ -77,8 +77,25 @@ def test_imports_into_a_valid_bundle():
         assert sflog.is_ok(sflog.check_bundle(output))
 
 
+def test_a_single_record_at_time_zero_has_zero_duration():
+    # A log of one Data Stream record at 0 ms: start = end = 0.0 s. The end 0.0 is a real end,
+    # not "still capturing" (that read as now - 0, about 1.8e9 s).
+    # 0 ms のデータストリームのレコード 1 個のログ: 開始 = 終わり = 0.0 s。終わり 0.0 は本当の終わりで、
+    # 「キャプチャ中」ではない（それは now - 0 で約 1.8e9 s と読めた）。
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "one.hangarlog"
+        path.write_bytes(hangar_log.MAGIC + _record(0, hangar_log.KIND_STREAM,
+                                                    build_unified(seq=0, base_ts_us=1_000_000)[0]))
+        capture = hangar_log.to_capture(hangar_log.read_records(path))
+        assert capture.elapsed_s() == 0.0
+        output = Path(directory) / "one.sflog.zip"
+        capture.save_bundle(str(output), tool_name="sf log import")
+        assert sflog.FlightLog.load(output).meta["capture"]["actual_duration_s"] == 0.0
+
+
 if __name__ == "__main__":
     test_reads_records_and_drops_a_cut_off_one()
     test_rejects_other_files()
     test_imports_into_a_valid_bundle()
+    test_a_single_record_at_time_zero_has_zero_duration()
     print("OK")

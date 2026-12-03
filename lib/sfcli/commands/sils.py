@@ -3197,6 +3197,7 @@ def run_serve(args: argparse.Namespace) -> int:
         console.error(f"failed to launch {exe.name}: {e}")
         return 1
     signal.signal(signal.SIGTERM, _raise_keyboard_interrupt)
+    stopped_by_user = False
     try:
         for raw_line in proc.stdout:
             line = raw_line.rstrip("\n")
@@ -3204,6 +3205,7 @@ def run_serve(args: argparse.Namespace) -> int:
                 console.print(f"  {line}")
         proc.wait()
     except KeyboardInterrupt:
+        stopped_by_user = True   # our own terminate(): its exit status is not a failure / 自分の terminate() の終了状態は失敗でない
         console.print("")
         proc.terminate()
         try:
@@ -3212,11 +3214,17 @@ def run_serve(args: argparse.Namespace) -> int:
             proc.kill()
             proc.wait()
 
-    console.success("sf sils serve stopped")
+    # The flight log is saved either way; a failed emulator still fails the command.
+    # フライトログはどちらでも保存する。エミュレータが失敗したらコマンドも失敗にする。
+    failed = not stopped_by_user and proc.returncode != 0
+    if failed:
+        console.error(f"the SILS emulator exited with status {proc.returncode}")
+    else:
+        console.success("sf sils serve stopped")
     zip_path = _finalize_flightlog(
         flightlog_dir, bundle / f"sils_serve_{datetime.now():%Y%m%dT%H%M%S}.sflog.zip",
         notes="sf sils serve (real-time SILS on 127.0.0.1)",
     )
     if zip_path is not None:
         console.print(f"  flight log: {zip_path}")
-    return 0
+    return 1 if failed else 0

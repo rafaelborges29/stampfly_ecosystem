@@ -16,6 +16,7 @@ The network shape is fixed by sf::PolicyShape (policy_net.hpp): 28 observations,
 
 import argparse
 import hashlib
+import math
 import struct
 from pathlib import Path
 
@@ -52,11 +53,26 @@ def run_export(args: argparse.Namespace) -> int:
                       "(28 obs, 64 hidden, 2 layers, 4 actions, fp32)")
         return 1
     values = struct.unpack(f"<{POLICY_FLOATS}f", data)
+    if not all(math.isfinite(v) for v in values):
+        console.error(f"{source}: the checkpoint holds NaN or infinite weights")
+        return 1
     digest = hashlib.sha256(data).hexdigest()
     output = Path(args.output) if args.output else paths.root() / DEFAULT_OUT
     output.write_text(render(values, source.name, source.parent.name, digest))
     console.success(f"Wrote {output} ({POLICY_FLOATS} floats, sha256 {digest[:12]})")
     return 0
+
+
+def c_float(value: float) -> str:
+    """A valid C++ float literal: `{:.9g}` writes 0 and 1 as "0" and "1", and "0f"
+    is not a literal, so a decimal point is added when the text has neither a point
+    nor an exponent (9 significant digits round-trip a float exactly).
+    有効な C++ の float リテラル: `{:.9g}` は 0 と 1 を "0"・"1" と書き、"0f" はリテラル
+    でないので、小数点も指数も無いときは小数点を足す（有効数字 9 桁で float は正確に戻る）"""
+    text = f"{value:.9g}"
+    if not any(mark in text for mark in ".eE"):
+        text += ".0"
+    return text + "f"
 
 
 def render(values, file_name: str, run_name: str, digest: str) -> str:
@@ -77,6 +93,6 @@ def render(values, file_name: str, run_name: str, digest: str) -> str:
     ]
     for start in range(0, len(values), VALUES_PER_LINE):
         chunk = values[start:start + VALUES_PER_LINE]
-        lines.append("    " + ", ".join(f"{v:.9g}f" for v in chunk) + ",")
+        lines.append("    " + ", ".join(c_float(v) for v in chunk) + ",")
     lines += ["};", "", "}  // namespace sf", ""]
     return "\n".join(lines)

@@ -1019,7 +1019,9 @@ class UDPTelemetryCapture:
         self.seq_gaps = defaultdict(int)
         self.last_seq = {}
         self.start_time = 0
-        self.end_time = 0
+        # None while the capture runs; a log that ends at 0.0 s (a Hangar import) is a real end.
+        # キャプチャ中は None。0.0 s で終わるログ（Hangar の取り込み）も本当の終わり。
+        self.end_time = None
 
         # Unified-packet (0x50) 16-bit header sequence, unwrapped into an
         # ever-increasing integer -- see _unwrap_unified_seq(). None until
@@ -1265,13 +1267,19 @@ class UDPTelemetryCapture:
                         self.seq_gaps[pkt_id] += gap
             self.last_seq[pkt_id] = header_seq
 
+    def elapsed_s(self) -> float:
+        """Capture duration: start to end, or to now while still running.
+        キャプチャ時間: 開始から終わりまで、実行中なら今まで。"""
+        end = self.end_time if self.end_time is not None else time.time()
+        return end - self.start_time
+
     def print_stats(self):
         """Print capture statistics with detailed timing analysis.
         詳細タイミング分析付きキャプチャ統計を表示。
         """
         import math
 
-        duration = (self.end_time or time.time()) - self.start_time
+        duration = self.elapsed_s()
         total_samples = sum(self.sample_count.values())
 
         print(f"\n{'='*70}")
@@ -1611,7 +1619,7 @@ class UDPTelemetryCapture:
         merged_capture = {
             'ip': self.vehicle_ip,
             'port': self.port,
-            'actual_duration_s': (self.end_time or time.time()) - self.start_time,
+            'actual_duration_s': self.elapsed_s(),
             'packets_received': sum(self.packet_count.values()),
             'packets_lost': self.seq_gaps.get(PKT_UNIFIED, 0),
         }
