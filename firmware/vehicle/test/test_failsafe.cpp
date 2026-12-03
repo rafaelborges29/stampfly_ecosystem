@@ -106,6 +106,9 @@ static constexpr float kGyroLimitDps = 800.0f;
 static constexpr uint32_t kConsecutiveSamples = 2;
 static constexpr uint32_t kGyroReraiseSamples = 400;   ///< one re-raise per second at 400 Hz / 400 Hz で毎秒 1 回
 static constexpr float kNoReadingVoltageV = 0.1f;      ///< at or below this the battery reading counts as absent / 以下は読み値なし
+static constexpr float kFailedReadVoltageV = 0.0f;     ///< what the power task publishes on a failed read / 読み取り失敗で電源タスクが出す値
+static constexpr float kLandBandVoltageV = 3.2f;       ///< below land_battery_v 3.25 V, above critical / 着陸閾値 3.25 V の下、危険閾値の上
+static constexpr uint32_t kLandSustainUpdates = 20;    ///< BatteryAlertPolicy: 2 s below land_battery_v / 着陸閾値の下で 2 s
 
 static constexpr uint32_t kWarningReraiseUpdates = 50;     ///< BatteryAlertPolicy: about 5 s at 10 Hz / 10 Hz で約 5 秒
 static constexpr uint32_t kEmergencyReraiseUpdates = 50;
@@ -348,6 +351,45 @@ TEST(battery_reading_of_0_1_volt_or_less_is_no_reading)
     ASSERT_MSG(result.warnings == 0 && result.emergencies == 0, "alert on a no-reading value");
     result = runBatteryCycle(fixture, kNoReadingVoltageV + 0.01f);
     ASSERT_MSG(result.emergencies == 1, "a reading just above 0.1 V is a real (empty) pack");
+}
+
+/// Run `cycles` battery cycles at one voltage and return the number of EMERGENCY alerts.
+/// 1 つの電圧で電池の周期を `cycles` 回実行し、EMERGENCY の数を返す。
+static int emergenciesOver(Fixture& fixture, float voltage, uint32_t cycles)
+{
+    int emergencies = 0;
+    for (uint32_t i = 0; i < cycles; ++i) {
+        emergencies += runBatteryCycle(fixture, voltage).emergencies;
+    }
+    return emergencies;
+}
+
+TEST(failed_battery_read_breaks_the_two_second_landing_run)
+{
+    // 19 low readings, a failed read, 1 low reading: not 2 s of continuous evidence (the failed read used to be
+    // skipped, so the run went on and the EMERGENCY came). After the failed read the full 20 updates are needed.
+    // 低い読み 19 回、読み取り失敗、低い読み 1 回: 途切れない 2 s の証拠ではない（以前は失敗を飛ばしたので連続が続き、
+    // EMERGENCY が出た）。読み取り失敗の後は 20 回すべてを要する。
+    Fixture fixture;
+    int emergencies = emergenciesOver(fixture, kLandBandVoltageV, kLandSustainUpdates - 1);
+    emergencies += emergenciesOver(fixture, kFailedReadVoltageV, 1);
+    emergencies += emergenciesOver(fixture, kLandBandVoltageV, kLandSustainUpdates - 1);
+    ASSERT_MSG(emergencies == 0, "%d emergencies across a failed read", emergencies);
+    ASSERT_MSG(emergenciesOver(fixture, kLandBandVoltageV, 1) == 1, "no emergency after 20 continuous low readings");
+}
+
+TEST(nan_battery_readings_raise_nothing)
+{
+    // A NaN fails every comparison; 20 of them used to count as 2 s below the landing threshold (EMERGENCY,
+    // which cuts the motors in TAKEOFF).
+    // NaN は全ての比較が偽になる。以前は 20 個で着陸閾値の下 2 s と数えた（EMERGENCY、TAKEOFF ではモータ停止）。
+    Fixture fixture;
+    int alerts = 0;
+    for (uint32_t i = 0; i < 3 * kLandSustainUpdates; ++i) {
+        const BatteryResult result = runBatteryCycle(fixture, std::nanf(""));
+        alerts += result.warnings + result.emergencies;
+    }
+    ASSERT_MSG(alerts == 0, "%d alerts from NaN readings", alerts);
 }
 
 TEST(battery_warning_is_latched_re_raised_every_50_updates_and_released_with_hysteresis)

@@ -28,6 +28,9 @@
  * kLandSustainUpdates in a row counts as critical; a shorter dip (a flip, a hard climb) does not.
  * Below the critical threshold the EMERGENCY still comes at once. With the landing threshold equal
  * to the critical one (the 3-argument update()) the band does not exist.
+ * A reading that is not a measurement (not finite, or at or below kMinValidVoltageV: no reading yet,
+ * or a failed read of the power monitor) is no evidence either way: it raises nothing and breaks the
+ * run below the landing threshold, so only 2 s of CONTINUOUS low readings count.
  * Pure function of the voltage sequence (no ESP-IDF, no topics): checked on the host in
  * test/test_battery_alert_policy.cpp. Failsafe::checkBattery() calls it and publishes the result.
  * COMM_LOST・TOF_SILENT と同じレベル意味論: StateManager は電池の EMERGENCY を空中でしか処理しない
@@ -44,6 +47,9 @@
  * 着陸閾値を下回る状態が kLandSustainUpdates 回続いたら危険とみなす。それより短い低下（フリップ、
  * 強い上昇）はみなさない。危険閾値を下回れば EMERGENCY は従来どおり直ちに出る。着陸閾値が危険閾値と
  * 等しい場合（引数 3 つの update()）、帯は存在しない。
+ * 測定値でない読み（有限でない、または kMinValidVoltageV 以下: まだ読み値が無い、電源モニタの読み取り失敗）は
+ * どちらの証拠でもない: 何も発報せず、着陸閾値を下回る連続を途切れさせるので、「途切れなく」2 s 続いた低い読み
+ * だけを数える。
  * 電圧列だけの純関数（ESP-IDF・トピック不要）で、test/test_battery_alert_policy.cpp でホスト検査する。
  * Failsafe::checkBattery() が呼び、結果を発行する。
  *
@@ -53,6 +59,7 @@
 
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 
 namespace sf {
@@ -97,6 +104,18 @@ public:
     /// （0.3 m/s で約 2 s）短さ。
     static constexpr uint8_t kLandSustainUpdates = 20;
 
+    /// A reading at or below this voltage [V] is not a measurement: no reading yet (boot) or a failed
+    /// read (the power task publishes 0).
+    /// この電圧 [V] 以下の読みは測定値でない: まだ読み値が無い（起動直後）か、読み取りの失敗（電源タスクは 0 を出す）。
+    static constexpr float kMinValidVoltageV = 0.1f;
+
+    /// True when `voltage` is a measurement (finite and above kMinValidVoltageV).
+    /// `voltage` が測定値（有限で kMinValidVoltageV より大きい）なら true。
+    static bool isMeasurement(float voltage)
+    {
+        return std::isfinite(voltage) && voltage > kMinValidVoltageV;
+    }
+
     /// Feed one voltage sample [V] (call at the failsafe rate, 10 Hz) with the thresholds [V],
     /// without a landing band.
     /// 電圧サンプル [V] を 1 つ与える（フェイルセーフの周期 10 Hz で呼ぶ）。閾値 [V] も渡す。着陸帯なし。
@@ -113,6 +132,14 @@ public:
     {
         if (updates_since_emergency_ < kEmergencyReraiseEveryNUpdates) {
             ++updates_since_emergency_;
+        }
+        // Not a measurement (NaN, a failed read): no evidence, and the run of low samples is broken.
+        // A NaN would otherwise fail every comparison below and count as "below the threshold".
+        // 測定値でない（NaN、読み取りの失敗）: 証拠なし。低いサンプルの連続も途切れる。NaN はそうしないと
+        // 下の比較が全て偽になり「閾値より下」と数えられる。
+        if (!isMeasurement(voltage)) {
+            below_land_updates_ = 0;
+            return BatteryAlertAction::None;
         }
         // Count the samples in a row below the landing threshold (saturating).
         // 着陸閾値を下回る連続サンプルを数える（飽和）。

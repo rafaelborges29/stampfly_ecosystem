@@ -268,16 +268,15 @@ void Failsafe::checkBattery()
     // トピックから電源データを読み取る
     PowerData power = sensor_power.latest();
 
-    // No reading yet (boot) — nothing to judge.
-    // まだ読み値なし（起動直後）— 判定しない。
-    if (power.voltage <= 0.1f) {
-        return;
-    }
-
     // The decision (when to raise the WARNING and the EMERGENCY, the re-raise cadence, the
-    // spacing against a chattering voltage) is BatteryAlertPolicy's; this function publishes it.
-    // 判断（WARNING・EMERGENCY を出すタイミング、再発報の周期、ばたつく電圧に対する間隔）は
-    // BatteryAlertPolicy の役割で、この関数はその結果を発行する。
+    // spacing against a chattering voltage, and that a reading which is no measurement — no
+    // reading yet, a failed read, NaN — is no evidence and breaks the run of low readings) is
+    // BatteryAlertPolicy's; this function publishes it. Every sample goes to the policy, so a
+    // failed read can never be skipped over between low readings.
+    // 判断（WARNING・EMERGENCY を出すタイミング、再発報の周期、ばたつく電圧に対する間隔、測定値でない
+    // 読み — まだ読み値が無い、読み取りの失敗、NaN — は証拠でなく低い読みの連続を途切れさせること）は
+    // BatteryAlertPolicy の役割で、この関数はその結果を発行する。全サンプルを方針に渡すので、低い読みの
+    // 間の読み取り失敗が飛ばされることはない。
     switch (battery_policy_.update(power.voltage, config_.low_battery_v, config_.critical_battery_v,
                                    config_.land_battery_v)) {
         case BatteryAlertAction::Emergency:

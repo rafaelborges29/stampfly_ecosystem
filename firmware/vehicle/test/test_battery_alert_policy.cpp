@@ -19,6 +19,7 @@
  * @design requirements.md §9 — low battery warning / emergency landing   [OK]
  */
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 
@@ -267,6 +268,40 @@ TEST(below_critical_is_still_immediate_with_land_band)
     ASSERT_TRUE(feedLand(policy, kCriticalVoltageV) == BatteryAlertAction::Emergency);
 }
 
+// A NaN reading fails every comparison; it must not count as "below the threshold" (20 of them used to
+// raise the EMERGENCY, which cuts the motors in TAKEOFF).
+// NaN の読みは全ての比較が偽になる。「閾値より下」と数えてはならない（以前は 20 個で EMERGENCY になり、
+// TAKEOFF ではモータを止めた）。
+TEST(nan_readings_are_no_evidence)
+{
+    BatteryAlertPolicy policy;
+    for (int i = 0; i < 600; ++i) {
+        ASSERT_TRUE(feedLand(policy, std::nanf("")) == BatteryAlertAction::None);
+    }
+    ASSERT_TRUE(!policy.warningLatched());
+}
+
+// 19 low readings, a failed read (0 V) or a NaN, then 1 low reading: not 2 s of continuous evidence.
+// The run starts again after the invalid reading and needs the full 20 updates.
+// 低い読み 19 回、読み取り失敗（0 V）か NaN、そして低い読み 1 回: 途切れない 2 s の証拠ではない。
+// 連続は無効な読みの後に数え直し、20 回すべてを要する。
+TEST(invalid_reading_breaks_the_land_band_run)
+{
+    const float invalid_readings[] = {0.0f, std::nanf("")};
+    for (const float invalid : invalid_readings) {
+        BatteryAlertPolicy policy;
+        const int required = BatteryAlertPolicy::kLandSustainUpdates;
+        for (int i = 0; i < required - 1; ++i) {
+            ASSERT_TRUE(feedLand(policy, kLandBandV) != BatteryAlertAction::Emergency);
+        }
+        ASSERT_TRUE(feedLand(policy, invalid) == BatteryAlertAction::None);
+        for (int i = 0; i < required - 1; ++i) {
+            ASSERT_TRUE(feedLand(policy, kLandBandV) != BatteryAlertAction::Emergency);
+        }
+        ASSERT_TRUE(feedLand(policy, kLandBandV) == BatteryAlertAction::Emergency);
+    }
+}
+
 TEST(three_argument_update_has_no_land_band)
 {
     // The previous behaviour: 3.2 V is only the warning band, however long it lasts.
@@ -328,6 +363,8 @@ int main()
     run_land_band_raises_emergency_after_two_seconds();
     run_short_dip_into_land_band_raises_no_emergency();
     run_below_critical_is_still_immediate_with_land_band();
+    run_nan_readings_are_no_evidence();
+    run_invalid_reading_breaks_the_land_band_run();
     run_three_argument_update_has_no_land_band();
     run_real_flight_1_does_not_land();
     run_real_flight_2_lands_well_before_the_brownout();
