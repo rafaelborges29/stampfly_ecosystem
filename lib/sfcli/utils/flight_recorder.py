@@ -8,12 +8,16 @@ Stream (UDP 8890), waits for the vehicle to arm, keeps recording until it has
 been disarmed for a short tail, then saves one bundle per flight in logs/.
 A lock file keeps it to one recorder at a time; a ready file tells the
 starter that data is flowing, so the takeoff is not sent before the
-recording has begun.
+recording has begun. While the capture runs the vehicle stops its 50 Hz
+telemetry (UDP 5005), so the recorder also writes the latest flight state
+to a state file that `sf pilot` reads (latest_state()).
 `sf takeoff` と `sf pilot` は機体の ARM 前に `sf log wifi --flight` をバックグラウンド
 プロセスとして起動する。このレコーダは 400 Hz の Data Stream（UDP 8890）を受信し、
 ARM を待ち、DISARM 後の短い余白まで記録を続け、1 フライト 1 一式として logs/ に
 保存する。ロックファイルでレコーダは同時に 1 つに限る。レディファイルでデータの
-受信開始を起動側に伝え、記録開始前に離陸を送らないようにする。
+受信開始を起動側に伝え、記録開始前に離陸を送らないようにする。キャプチャ中は
+機体が 50 Hz テレメトリ（UDP 5005）を止めるので、レコーダは最新の飛行状態を
+状態ファイルにも書き、`sf pilot` がそれを読む（latest_state()）。
 """
 
 import os
@@ -34,6 +38,8 @@ ARMED_STATES = (3, 4, 5, 6, 7, 8, 9)
 LOCK_NAME = ".flight_recorder.pid"       # pid of the running recorder / 実行中レコーダの pid
 READY_NAME = ".flight_recorder.ready"    # exists once data flows / データ受信開始で作られる
 OUTPUT_NAME = "flight_recorder.out"      # the recorder's console output / レコーダのコンソール出力
+STATE_NAME = ".flight_recorder.state"    # "<flight_state> <wall time>" of the newest data / 最新データの飛行状態と時刻
+STATE_WRITE_S = 0.05    # state file written at most this often (20 Hz) / 状態ファイルの書き込み間隔の下限
 
 ARM_TIMEOUT_S = 60.0    # give up if the vehicle never arms / ARM されなければ諦める
 DISARM_TAIL_S = 2.0     # keep recording this long after disarm / DISARM 後この時間は記録を続ける
@@ -109,6 +115,36 @@ def release() -> None:
     if running_pid() == os.getpid():
         (log_dir() / LOCK_NAME).unlink(missing_ok=True)
     (log_dir() / READY_NAME).unlink(missing_ok=True)
+    (log_dir() / STATE_NAME).unlink(missing_ok=True)
+
+
+def write_state(state: int) -> None:
+    """Called by the recorder itself: publish the flight state of its newest data.
+
+    Written to a temporary file and renamed, so a reader never sees half a line.
+    レコーダ自身が呼ぶ: 最新データの飛行状態を公開する。一時ファイルに書いて改名するので、
+    読む側が書きかけの行を見ることはない
+    """
+    temporary = log_dir() / (STATE_NAME + ".tmp")
+    temporary.write_text(f"{int(state)} {time.time():.3f}")
+    os.replace(temporary, log_dir() / STATE_NAME)
+
+
+def latest_state(max_age_s: float) -> Optional[int]:
+    """The flight state the running recorder received last, or None when there
+    is none or it is older than `max_age_s` (the data stopped).
+
+    実行中レコーダが最後に受信した飛行状態。無い、または `max_age_s` より古い
+    （データが止まった）なら None
+    """
+    try:
+        state_text, written_text = (log_dir() / STATE_NAME).read_text().split()
+        state, written = int(state_text), float(written_text)
+    except (FileNotFoundError, ValueError):
+        return None
+    # The absolute age: the stamp is rounded to 1 ms, so a fresh one can lie a hair in the future.
+    # 絶対値の経過時間: 時刻は 1 ms に丸めるので、新しいものはわずかに未来にありうる。
+    return state if abs(time.time() - written) < max_age_s else None
 
 
 def start(ip: str, wait_s: float) -> bool:
@@ -163,6 +199,8 @@ class FlightEndDetector:
         self.disarmed_at = None      # monotonic time of the last disarm / 最後の DISARM の時刻
         self.ready = False
         self.state = None
+        self.phases_seen = 0         # phase samples already handled / 処理済みの状態サンプル数
+        self.state_written = 0.0     # monotonic time of the last state file / 最後に状態ファイルを書いた時刻
 
     def __call__(self, capture) -> bool:
         now = time.monotonic()
@@ -174,6 +212,7 @@ class FlightEndDetector:
             self.ready = True
 
         state = phases[-1]["flight_state"]
+        self._publish_state(now, state, len(phases))
         if state != self.state:
             self.state = state
             console.print(f"  flight_state -> {state}")
@@ -186,3 +225,16 @@ class FlightEndDetector:
         if self.disarmed_at is None:
             self.disarmed_at = now
         return now - self.disarmed_at > DISARM_TAIL_S
+
+    def _publish_state(self, now: float, state: int, phases: int) -> None:
+        """Write the state file for `sf pilot` when NEW data has come, at most
+        every STATE_WRITE_S (the file's time stamp says the data is fresh).
+
+        新しいデータが来たとき、最大 STATE_WRITE_S ごとに `sf pilot` 用の状態
+        ファイルを書く（ファイルの時刻がデータの新しさを示す）
+        """
+        if phases == self.phases_seen or now - self.state_written < STATE_WRITE_S:
+            return
+        self.phases_seen = phases
+        self.state_written = now
+        write_state(state)
