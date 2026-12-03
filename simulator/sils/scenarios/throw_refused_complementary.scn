@@ -1,0 +1,16 @@
+# throw_refused_complementary.scn — `throw` is refused while the estimator does not provide the specific force
+# 推定器が比力を出さない間は `throw` を拒否する
+#
+# estimator.type = 1 (complementary filter) leaves StateEstimate.specific_force at zero. The release detector
+# reads that as free fall, so a THROW_READY would start the motors in the hand. ApiTask refuses `throw` instead
+# (throw_catch.hpp throwReleaseObservable()) and the craft stays disarmed on the floor.
+# estimator.type = 1（相補フィルタ）は StateEstimate.specific_force をゼロのままにする。リリース検出器はそれを自由落下と
+# 読むので、THROW_READY は手の中でモータを回してしまう。代わりに ApiTask が `throw` を拒否し（throw_catch.hpp の
+# throwReleaseObservable()）、機体は床で DISARM のまま。
+#
+#  <t>  ch     args
+   0    param  estimator.type 1                                # complementary filter (no specific force) / 相補フィルタ（比力なし）
+   0    rc     2048  2048   2048    2048  0     6000      50   # A: boot at rest, disarmed (calibration) / 静止で起動（校正）
+   +    api    "command"                                       # enter SDK mode / SDK モードへ
+   +    api    "throw"                                         # refused / 拒否される
+   +    rc     2048  2048   2048    2048  0     2000      50   # B: stays disarmed on the floor / 床で DISARM のまま

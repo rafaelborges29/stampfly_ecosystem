@@ -789,6 +789,8 @@ struct ControllerStatus {
     bool     flip_active;       // the sequencer is running (state FLIP) / 列生成器が進行中
     bool     throw_released;    // THROW_READY: free fall detected (the hand let go) / 自由落下を検出（手を離した）
     bool     throw_done;        // THROW_CATCH: level and still, or the policy's time limit / 水平で静止、または制限時間
+    uint32_t throw_state_since_us;  // [us] SystemMode.state_since_us of the throw state the two verdicts above were judged in (takeoff_policy.hpp throwVerdictCounts()) /
+                                    // 上の 2 つの判定を出した手投げの状態の SystemMode.state_since_us（takeoff_policy.hpp の throwVerdictCounts()）
     bool     flip_done;         // completed OR aborted-then-recovered (state FLIP only)
                                 // 完了 or 打ち切り後回復完了（state FLIP の間のみ意味）
     uint8_t  flip_result;       // FlipResult / FlipResult の値

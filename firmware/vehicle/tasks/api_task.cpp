@@ -77,6 +77,7 @@
 #include "thrust_excitation.hpp"   // reason names of `sysid thrust ...` / `sysid thrust ...` の理由の名前
 #include "rotate_guidance.hpp" // guidance yaw target and wait of cw / ccw / cw・ccw の誘導ヨー目標と待ち時間
 #include "sf_math.hpp"       // sf::math::wrapAngleRad, kPi
+#include "throw_catch.hpp"   // sf::throwReleaseObservable (the release needs a specific force) / リリースには比力が要る
 
 static const char* TAG = "ApiTask";
 
@@ -747,6 +748,14 @@ void cmdThrow()
         armBlockRefusalText(static_cast<sf::ArmBlock>(sf::system_mode.latest().arm_block));
     if (refusal != nullptr) {
         reply(refusal);
+        return;
+    }
+    // The release detector reads the estimator's specific force; an estimator that leaves it at zero (the
+    // complementary filter, estimator.type=1) would read as free fall and start the motors in the hand.
+    // リリース検出器は推定器の比力を読む。これをゼロのままにする推定器（相補フィルタ、estimator.type=1）は自由落下と
+    // 読め、手の中でモータを回してしまう。
+    if (!sf::throwReleaseObservable(sf::estimate_state.latest().specific_force)) {
+        reply("error throw needs the specific force - use estimator.type 0 (ESKF)");
         return;
     }
     publishApiVerb(sf::ApiCmd::Throw, sf::FlightMode::POS_HOLD);

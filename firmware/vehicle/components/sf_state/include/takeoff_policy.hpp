@@ -39,7 +39,8 @@
  *  2. decideCommLossLanding(): once the grace after COMM_LOST has elapsed, TAKEOFF and FLYING both go to LANDING (covering FLYING alone would let a loss during a
  *     TAKEOFF that never completes keep the craft climbing for ever). While the downward ToF is silent they go at once: the hover holds no height then.
  *  3. TakeoffFloorWatch: the detection of the positive evidence.
- *  4. landingVerdictCounts(): whether a touchdown verdict of ImuTask ends the LANDING in force (only a verdict judged in that very LANDING does).
+ *  4. landingVerdictCounts(): whether a touchdown verdict of ImuTask ends the LANDING in force (only a verdict judged in that very LANDING does). throwVerdictCounts() applies the same stamp rule
+ *     to the hand-throw verdicts of ControlTask (release, catch done).
  *  5. decideArmedGroundTakeoff() and LiftoffWatch: how ARMED_GROUND ends in TAKEOFF. ALT_HOLD / POS_HOLD: the spool dwell has elapsed. ACRO / STABILIZE: the throttle is past the
  *     takeoff threshold, OR the healthy ToF shows the craft off the floor (valid readings above kTakeoffGroundBandM, uninterrupted for kAutoTakeoffFloorHoldUs): a craft that rises with
  *     the throttle at or below the threshold (a gust, a fresh battery, ground effect) is in the air, and ARMED_GROUND is a state of the floor (it has no comm-loss landing, no battery
@@ -68,7 +69,8 @@
  *  2. decideCommLossLanding(): COMM_LOST の猶予が過ぎたら、TAKEOFF も FLYING も LANDING にする（FLYING だけを対象にすると、完了しない TAKEOFF の間に通信が途絶えたとき
  *     機体が上昇し続ける）。下向き ToF が出力停止の間はすぐにする: そのときホバーは高さを保たない。
  *  3. TakeoffFloorWatch: 積極的な証拠の検出。
- *  4. landingVerdictCounts(): ImuTask の接地の判定が、有効な LANDING を終わらせるか（その LANDING の中で出された判定だけが終わらせる）。
+ *  4. landingVerdictCounts(): ImuTask の接地の判定が、有効な LANDING を終わらせるか（その LANDING の中で出された判定だけが終わらせる）。throwVerdictCounts() は同じ刻印の規則を
+ *     ControlTask の手投げの判定（リリース、受け止め完了）に当てる。
  *  5. decideArmedGroundTakeoff() と LiftoffWatch: ARMED_GROUND がどう TAKEOFF に至るか。ALT_HOLD / POS_HOLD: スプールの待ちが過ぎた。ACRO / STABILIZE: スロットルが離陸の閾値を超えた、
  *     または健全な ToF が機体は床を離れたと示す（kTakeoffGroundBandM を超える有効な読みが、途切れずに kAutoTakeoffFloorHoldUs 続く）。スロットルが閾値以下のまま浮く機体（突風・新しい電池・
  *     地面効果）は空中にいて、ARMED_GROUND は床の状態（通信断の着陸も電池の着陸も無く、ToF が出力停止するとモータを止める）。証拠はここでも「積極的な」もの:
@@ -197,6 +199,19 @@ inline constexpr BatteryEmergencyAction decideBatteryEmergency(const BatteryEmer
 inline constexpr bool landingVerdictCounts(bool verdict_landing, uint32_t verdict_state_since_us, uint32_t state_since_us)
 {
     return verdict_landing && verdict_state_since_us == state_since_us;
+}
+
+/// True when a hand-throw verdict of ControlTask (controller_status.throw_released in THROW_READY, throw_done in THROW_CATCH) belongs to the state in force. Same stamp rule as landingVerdictCounts():
+/// ControlTask stamps both verdicts with the SystemMode.state_since_us of the throw state it judged them in (controller_status.throw_state_since_us). A release left over from a THROW_READY that was
+/// disarmed right after it (ControlTask publishes no status while disarmed, so the stale `true` stays the latest) carries the old stamp, and the next throw cannot go to THROW_CATCH with the craft
+/// still in the hand.
+/// ControlTask の手投げの判定（THROW_READY の controller_status.throw_released、THROW_CATCH の throw_done）が今の状態のものなら true。landingVerdictCounts() と同じ刻印の規則: ControlTask は
+/// 両方の判定に、それを出した手投げの状態の SystemMode.state_since_us を刻む（controller_status.throw_state_since_us）。リリースの直後に DISARM された THROW_READY から残ったリリース
+/// （ControlTask は DISARM 中に status を出さないので、古い `true` が最新のまま残る）は古い刻印を持ち、次の手投げが、機体がまだ手の中にあるのに THROW_CATCH へ進むことはない。
+/// @design detailed_design.md §3.1 — THROW_READY -> THROW_CATCH -> FLYING (hand throw not yet in the table)   [--]
+inline constexpr bool throwVerdictCounts(bool verdict, uint32_t verdict_state_since_us, uint32_t state_since_us)
+{
+    return verdict && verdict_state_since_us == state_since_us;
 }
 
 /// Detects the POSITIVE evidence that an auto-takeoff is still on the floor: the healthy ToF reads a valid height at or below kTakeoffGroundBandM (the boundary belongs to the band; the

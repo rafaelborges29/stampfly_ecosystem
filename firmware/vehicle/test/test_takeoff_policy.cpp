@@ -271,6 +271,19 @@ TEST(a_touchdown_verdict_counts_only_with_the_stamp_of_the_present_landing)
     ASSERT_TRUE(sf::landingVerdictCounts(true, 0xFFFFFFFFu, 0xFFFFFFFFu));                    // and the end of the range (wrap) / 範囲の端（巻き戻り）でも
 }
 
+// A hand-throw release left over from a THROW_READY that was disarmed right after it carries the stamp of that earlier THROW_READY: the next throw
+// does not go to THROW_CATCH on it (the craft is still in the hand). The verdict of the present THROW_READY counts.
+// リリースの直後に DISARM された THROW_READY から残った手投げのリリースは、その前の THROW_READY の刻印を持つ: 次の手投げはそれで THROW_CATCH へ進まない
+// （機体はまだ手の中）。今の THROW_READY の判定は数える。
+TEST(a_throw_release_counts_only_with_the_stamp_of_the_present_throw_ready)
+{
+    const uint32_t ready_since_us    = 9'000'000;   // the present THROW_READY / 今の THROW_READY
+    const uint32_t previous_since_us = 4'000'000;   // the THROW_READY disarmed right after its release / リリース直後に DISARM された THROW_READY
+    ASSERT_TRUE(!sf::throwVerdictCounts(true, previous_since_us, ready_since_us));   // stale release: stays in THROW_READY / 古いリリース: THROW_READY に留まる
+    ASSERT_TRUE(!sf::throwVerdictCounts(false, ready_since_us, ready_since_us));     // no release yet / まだリリースなし
+    ASSERT_TRUE(sf::throwVerdictCounts(true, ready_since_us, ready_since_us));       // released in this THROW_READY / この THROW_READY でリリース
+}
+
 // ----------------------------------------------------------------------------
 // 3. TakeoffFloorWatch
 // ----------------------------------------------------------------------------
@@ -764,6 +777,7 @@ int main()
     run_comm_loss_with_the_tof_silent_lands_at_once_from_takeoff_and_flying_only();
     run_battery_emergency_in_every_state_with_every_tof_fact();
     run_a_touchdown_verdict_counts_only_with_the_stamp_of_the_present_landing();
+    run_a_throw_release_counts_only_with_the_stamp_of_the_present_throw_ready();
     run_floor_watch_needs_a_valid_reading_in_the_band_held_for_the_hold_time();
     run_floor_watch_takes_no_evidence_from_invalid_samples_or_a_silent_tof();
     run_floor_watch_invalid_samples_are_neutral_inside_a_run();

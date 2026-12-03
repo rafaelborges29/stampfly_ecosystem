@@ -12,7 +12,10 @@
  *
  * ControlTask feeds one ThrowCycle per 400 Hz cycle.
  *  - THROW_READY (held in the hand, motors off): ReleaseDetector watches the specific force; a free
- *    fall below kReleaseFractionG of gravity for kReleaseCycles in a row is the release.
+ *    fall below kReleaseFractionG of gravity for kReleaseCycles in a row is the release, counted only
+ *    after the craft was seen supported (about 1 g), so an estimator that leaves the specific force at
+ *    zero never reads as a release. `throw` is refused up front for such an estimator
+ *    (throwReleaseObservable()).
  *  - THROW_CATCH: ThrowCatch builds the 28 observations of the PufferLib env (ocean/stampfly,
  *    stampfly.h sense() and the observation writer) from the firmware's data, runs PolicyNet once
  *    every kCyclesPerStep cycles (100 Hz) and holds its 4 motor duties (M1 FR, M2 RR, M3 RL, M4 FL)
@@ -24,11 +27,15 @@
  * a good surface quality, a height and a tilt the sensor can see, and the barometer is relative
  * to the altitude at the release. The gyro and the accelerometer are the bias-corrected FRD values
  * of the estimator, averaged over the 4 cycles of a step like the simulator's 400 Hz samples.
+ * A non-finite observation is fed as 0 and a non-finite action becomes the hover duty with the memory
+ * cleared (runPolicy()), so a NaN can never become full duty on the motors.
  * Header-only and free of ESP-IDF, so the host test compiles it.
  *
  * ControlTask は 400 Hz の各周期に ThrowCycle を 1 つ与える。
  *  - THROW_READY（手の中、モータ停止）: ReleaseDetector が比力を見る。重力の kReleaseFractionG 未満の自由落下が
- *    kReleaseCycles 回続けばリリース。
+ *    kReleaseCycles 回続けばリリース。数えるのは機体が支えられている（約 1 g）のを見た後だけなので、比力を
+ *    ゼロのままにする推定器をリリースと読むことはない。そのような推定器では `throw` を最初から拒否する
+ *    （throwReleaseObservable()）。
  *  - THROW_CATCH: ThrowCatch は PufferLib の環境（ocean/stampfly、stampfly.h の sense() と観測の書き込み）の
  *    28 個の観測をファームのデータから作り、kCyclesPerStep 周期に 1 回（100 Hz）PolicyNet を実行し、間は
  *    その 4 つのモータデューティ（M1 FR, M2 RR, M3 RL, M4 FL）を保つ。機体が水平で遅く落下していない状態が
@@ -37,6 +44,8 @@
  * 生の距離と有効・経過時間。オプティカルフローは 10 ms のステップで足したカウントで、面の品質が良くセンサが見える
  * 高さと傾きのときに有効。気圧はリリース時の高度からの相対値。ジャイロと加速度は推定器のバイアス補正済み FRD 値を、
  * シミュレータの 400 Hz サンプルと同じくステップの 4 周期で平均する。
+ * 有限でない観測は 0 として与え、有限でない行動は記憶を消してホバーのデューティにする（runPolicy()）ので、
+ * NaN がモータの最大デューティになることはない。
  * ヘッダのみで ESP-IDF に依存しないので、ホストのテストがコンパイルできる。
  */
 
@@ -55,6 +64,7 @@ struct ThrowConfig {
     static constexpr float kGravity           = 9.81f;    ///< [m/s^2] the env's g / 環境の g
     static constexpr float kReleaseFractionG  = 0.3f;     ///< free fall below this fraction of g / これ未満の比力で自由落下
     static constexpr int   kReleaseCycles     = 20;       ///< 50 ms at 400 Hz / 400 Hz で 50 ms
+    static constexpr float kHeldFractionG     = 0.5f;     ///< |specific force| above this fraction of g = supported (firmware choice) / これ以上の比力で支えられている（ファームの選択）
     static constexpr int   kCyclesPerStep     = 4;        ///< 400 Hz -> 100 Hz policy / 方策は 100 Hz
     static constexpr float kHoverDuty         = 0.65f;    ///< action 0 = this duty (HOVER_DUTY) / 行動 0 = このデューティ
     static constexpr float kTargetHeightM     = 0.8f;     ///< height command fed to the policy [m] / 方策に与える高さ指令
@@ -95,10 +105,30 @@ struct ThrowCycle {
     uint32_t now_us;
 };
 
-/// Free-fall detector for THROW_READY. / THROW_READY の自由落下検出器。
+/// True when the estimator reports a specific force a free-fall detector can use: on the floor or in the
+/// hand the accelerometer reads about 1 g. An estimator that leaves the field at zero (the complementary
+/// filter) would read as a permanent free fall and start the motors in the hand.
+/// 推定器が自由落下の検出に使える比力を出しているとき true: 床の上や手の中では加速度計は約 1 g を読む。
+/// この欄をゼロのままにする推定器（相補フィルタ）は常に自由落下と読め、手の中でモータを回してしまう。
+/// @design detailed_design.md §3.1 — THROW_READY release (hand throw not yet in the table)   [--]
+inline bool throwReleaseObservable(const float specific_force[3])
+{
+    const float* f = specific_force;
+    const float magnitude = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+    return magnitude >= ThrowConfig::kHeldFractionG * ThrowConfig::kGravity;
+}
+
+/// Free-fall detector for THROW_READY. It counts free fall only after it has seen the craft supported
+/// (throwReleaseObservable()), so a specific force stuck at zero never reads as a release.
+/// THROW_READY の自由落下検出器。機体が支えられている（throwReleaseObservable()）のを見てから自由落下を
+/// 数えるので、ゼロのまま動かない比力をリリースと読むことはない。
 class ReleaseDetector {
 public:
-    void reset() { cycles_ = 0; }
+    void reset()
+    {
+        cycles_ = 0;
+        supported_seen_ = false;
+    }
 
     /// Feed one cycle; true once the release is detected. / 1 周期与える。リリース検出で true。
     bool update(const ThrowCycle& cycle)
@@ -106,12 +136,16 @@ public:
         const float* f = cycle.specific_force;
         const float magnitude = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
         const float limit = ThrowConfig::kReleaseFractionG * ThrowConfig::kGravity;
-        cycles_ = magnitude < limit ? cycles_ + 1 : 0;
+        supported_seen_ = supported_seen_ || throwReleaseObservable(f);
+        // A NaN magnitude fails the comparison, so it breaks the count like a supported cycle.
+        // NaN の大きさは比較が偽になるので、支えられた周期と同じく数を途切れさせる。
+        cycles_ = (supported_seen_ && magnitude < limit) ? cycles_ + 1 : 0;
         return cycles_ >= ThrowConfig::kReleaseCycles;
     }
 
 private:
-    int cycles_ = 0;
+    int  cycles_ = 0;
+    bool supported_seen_ = false;   ///< the craft was seen held or resting / 保持・静止を見た
 };
 
 /// The catch: observation, policy and duties, from the release to the hand-over.
@@ -133,6 +167,7 @@ public:
         }
         cycle_in_step_ = 0;
         steps_ = 0;
+        non_finite_steps_ = 0;
         done_steps_ = 0;
         done_ = false;
     }
@@ -158,6 +193,10 @@ public:
 
     /// Policy steps since begin() (for logs and tests). / begin() からの方策ステップ数。
     int steps() const { return steps_; }
+
+    /// Steps since begin() whose action was not finite (hover duty, memory cleared; for logs and tests).
+    /// begin() から行動が有限でなかったステップ数（ホバーのデューティ、記憶を消去。ログ・テスト用）。
+    int nonFiniteSteps() const { return non_finite_steps_; }
 
 private:
     void clearStep()
@@ -210,14 +249,37 @@ private:
         o[25] = ThrowConfig::kTargetHeightM;   // o[9], o[10], o[15..17], o[23], o[24], o[26], o[27] stay 0
     }
 
+    /// One 100 Hz policy step. A non-finite observation (a NaN barometer, an IMU glitch) is fed as 0,
+    /// the value the env writes for a missing reading, so it never enters the recurrent memory. A
+    /// non-finite action (left over in spite of that) must not become a duty: fmin(1, NaN) is 1, i.e.
+    /// full duty on every motor. The step then commands the hover duty (action 0, the policy's own
+    /// neutral: zero would drop the craft, the previous duties may be saturated) and clears the memory,
+    /// so the next step starts clean as at begin().
+    /// 100 Hz の方策の 1 ステップ。有限でない観測（NaN の気圧、IMU の異常）は 0 として与える（環境が読み値の
+    /// 無いときに書く値）ので、再帰の記憶に入らない。それでも有限でない行動が出たら、デューティにしてはならない:
+    /// fmin(1, NaN) は 1、つまり全モータが最大デューティになる。そのステップはホバーのデューティ（行動 0、方策
+    /// 自身の中立。0 なら機体を落とし、前のデューティは飽和しているかもしれない）を指令し、記憶を消して、次の
+    /// ステップを begin() と同じくきれいな状態から始める。
+    /// @design detailed_design.md §8 — non-finite numbers never reach the motors (hand throw)   [--]
     void runPolicy(const ThrowCycle& cycle)
     {
         float o[PolicyShape::kObservations] = {};
         observe(cycle, o);
+        for (float& value : o) {
+            value = std::isfinite(value) ? value : 0.0f;
+        }
         float actions[PolicyShape::kActions];
         net_.step(o, actions);
+        bool finite = true;
+        for (const float action : actions) {
+            finite = finite && std::isfinite(action);
+        }
+        if (!finite) {
+            net_.reset();
+            ++non_finite_steps_;
+        }
         for (int i = 0; i < PolicyShape::kActions; ++i) {
-            duties_[i] = actionToDuty(actions[i]);
+            duties_[i] = finite ? actionToDuty(actions[i]) : ThrowConfig::kHoverDuty;
         }
         ++steps_;
     }
@@ -255,6 +317,7 @@ private:
     uint32_t last_flow_timestamp_ = 0;
     int      cycle_in_step_ = 0;
     int      steps_ = 0;
+    int      non_finite_steps_ = 0;
     int      done_steps_ = 0;
     bool     done_ = false;
 };

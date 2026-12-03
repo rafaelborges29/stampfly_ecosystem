@@ -14,6 +14,10 @@ log_absent  any "Transition: THROW_CATCH → IDLE_GROUND"             # no crash
 order "Transition: IDLE_GROUND → THROW_READY" "Transition: THROW_READY → THROW_CATCH"
 order "Transition: THROW_READY → THROW_CATCH" "Transition: THROW_CATCH → FLYING"
 metric alt_mean > 0.98 in 7.6 8.4     # held at 1.0 m / 1.0 m に保持
+# Motors off while held (THROW_READY, 6.1-8.6 s): every duty the firmware drives is a motor.csv row, so a window with no row
+# reads 0 and any drive (checked with 0.05) fails. 保持中（THROW_READY、6.1〜8.6 s）はモータ停止: ファームが駆動するデューティは
+# 全て motor.csv の行になるので、行の無い窓は 0 と読み、駆動があれば（0.05 で確認）失敗する。
+metric duty_max < 0.001 in 6.1 8.6   # motors off in the hand until the release / 離すまで手の中ではモータ停止
 metric alt_min > 0.40 in 8.6 14.6     # caught well above the floor (measured 0.57 m) / 床よりずっと上で捕まえる
 metric tilt_max < 40.0 in 8.6 9.4     # catch transient (measured 24 deg) / 捕獲の過渡
 metric tilt_max < 6.0 in 10.0 14.6    # level hover after the hand-over (measured 3.1 deg) / 引継ぎ後は水平ホバー

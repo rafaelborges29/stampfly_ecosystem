@@ -1,0 +1,6 @@
+# throw_refused_complementary.expect — `throw` is refused with the complementary estimator; the craft never arms.
+# throw_refused_complementary.expect — 相補フィルタの推定器では `throw` を拒否し、機体は ARM しない。
+exit 0
+log_contains any "Estimator: complementary filter"                  # the estimator under test / 試験する推定器
+log_contains any "ApiTask: reply: error throw needs the specific force"   # refused with the reason / 理由つきで拒否
+log_absent  any "Transition: IDLE_GROUND → THROW_READY"             # never armed for the throw / 手投げ用に ARM しない

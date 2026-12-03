@@ -1061,13 +1061,19 @@ void StateTask(void* pvParameters)
         } else if (fs == sf::FlightState::TAKEOFF) {
             updateTakeoff(now_us);   // manual: ToF airborne; auto: 0.5 m captured, or the floor shown for 5 s / 手動: ToF が空中、自動: 0.5 m 捕捉、または床が 5 s 示された
         } else if (fs == sf::FlightState::THROW_READY) {
-            // ControlTask's release detector (free fall) → the policy takes over.
-            // ControlTask のリリース検出器（自由落下）→ 方策が引き継ぐ。
-            if (sf::controller_status.latest().throw_released) {
+            // ControlTask's release detector (free fall) → the policy takes over. Only a release judged in THIS
+            // THROW_READY counts (throwVerdictCounts(): a release left from a throw disarmed right after it is stale).
+            // ControlTask のリリース検出器（自由落下）→ 方策が引き継ぐ。「この」THROW_READY で出たリリースだけを数える
+            // （throwVerdictCounts(): リリース直後に DISARM された手投げから残ったリリースは古い）。
+            const sf::ControllerStatus status = sf::controller_status.latest();
+            if (sf::throwVerdictCounts(status.throw_released, status.throw_state_since_us,
+                                       sf::system_mode.latest().state_since_us)) {
                 g_state_manager.notifyThrowRelease();   // → THROW_CATCH
             }
         } else if (fs == sf::FlightState::THROW_CATCH) {
-            if (sf::controller_status.latest().throw_done) {
+            const sf::ControllerStatus status = sf::controller_status.latest();
+            if (sf::throwVerdictCounts(status.throw_done, status.throw_state_since_us,
+                                       sf::system_mode.latest().state_since_us)) {
                 g_state_manager.notifyThrowCatchComplete();   // → FLYING
             }
         } else if (fs == sf::FlightState::FLIP) {

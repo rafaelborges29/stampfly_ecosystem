@@ -222,7 +222,8 @@ static void processControllerCommands(sf::IController& controller)
 /// 誘導、自動離陸の捕捉、フリップの判定と結果、ImuTask が読むToF なし降下の事実。
 static sf::ControllerStatus publishControllerStatus(sf::IController& controller,
                                                     bool throw_released = false,
-                                                    bool throw_done = false)
+                                                    bool throw_done = false,
+                                                    uint32_t throw_state_since_us = 0)
 {
     // Publish the controller's guidance-engaged fact so the API source can release its target when the controller
     // self-cancels guidance (pilot stick movement / mode change) — "the pilot always wins" stays observable to ApiTask
@@ -269,6 +270,7 @@ static sf::ControllerStatus publishControllerStatus(sf::IController& controller,
                                                                status.position_hold_ned[1]);
     status.throw_released = throw_released;   // hand throw facts for StateTask / StateTask 用の手投げの事実
     status.throw_done     = throw_done;
+    status.throw_state_since_us = throw_state_since_us;   // the throw state the verdicts belong to / 判定が属する手投げの状態
     controller.fillDiagnostics(status);   // thrust excitation state and the control references of the 50 Hz log / 推力励振の状態と 50 Hz の記録用の制御目標
     status.timestamp = static_cast<uint32_t>(esp_timer_get_time());
     sf::controller_status.publish(status);
@@ -311,12 +313,29 @@ static void injectToFFacts(sf::StateEstimate& state, sf::FailsafeStatusGuard& fa
 // -----------------------------------------------------------------------------
 static sf::ThrowCatch     s_throw_catch(sf::kThrowPolicyWeights);
 static sf::ReleaseDetector s_throw_release;
-static bool     s_throw_released = false;   ///< latched until the state changes / 状態が変わるまで保持
+static bool     s_throw_released = false;   ///< latched until the next THROW_READY / 次の THROW_READY まで保持
 static bool     s_throw_catching = false;
-static uint32_t s_throw_last_us  = 0;
-/// A gap longer than this between throw cycles means the throw states were left and entered again.
-/// 手投げの周期の間がこれより長ければ、手投げの状態を出て入り直した。
-static constexpr uint32_t kThrowReentryGapUs = 10000;
+static uint32_t s_throw_ready_since_us = 0;   ///< SystemMode.state_since_us of the THROW_READY being served / 扱っている THROW_READY の state_since_us
+static int      s_throw_non_finite_steps = 0;   ///< non-finite policy steps already logged / ログ済みの有限でない方策ステップ
+
+/// A new throw starts on the ENTRY into THROW_READY, told by the state's entry stamp (SystemMode.state_since_us): a
+/// new THROW_READY has a new stamp even if this task missed the states in between. Elapsed time between cycles says
+/// nothing about it: a late cycle in THROW_CATCH must not restart the catch in the air.
+/// 新しい手投げは THROW_READY への「突入」で始まり、状態の突入の刻印（SystemMode.state_since_us）で分かる: このタスクが間の
+/// 状態を見逃しても、新しい THROW_READY は新しい刻印を持つ。周期の間の経過時間はそれを示さない: THROW_CATCH の遅れた周期で
+/// 空中の受け止めをやり直してはならない。
+/// @design detailed_design.md §3.1 — THROW_READY entry starts a new throw (hand throw not yet in the table)   [--]
+static void startThrowOnEntry(const sf::SystemMode& mode)
+{
+    const bool ready = static_cast<sf::FlightState>(mode.state) == sf::FlightState::THROW_READY;
+    if (!ready || mode.state_since_us == s_throw_ready_since_us) {
+        return;
+    }
+    s_throw_ready_since_us = mode.state_since_us;
+    s_throw_release.reset();
+    s_throw_released = false;
+    s_throw_catching = false;
+}
 
 /// One cycle of firmware data in the frames the policy was trained on. / 方策が学習した座標系の 1 周期のデータ。
 static sf::ThrowCycle makeThrowCycle(const sf::StateEstimate& state)
@@ -345,17 +364,14 @@ static sf::ThrowCycle makeThrowCycle(const sf::StateEstimate& state)
     return cycle;
 }
 
-/// Run one cycle of THROW_READY or THROW_CATCH. / THROW_READY か THROW_CATCH の 1 周期を実行する。
-static void runThrowCycle(sf::FlightState flight_state, const sf::StateEstimate& state,
-                          sf::Actuator& actuator, sf::IController& controller, uint8_t sub_mode)
+/// Run one cycle of THROW_READY or THROW_CATCH. The verdicts are stamped with the state they were judged in.
+/// THROW_READY か THROW_CATCH の 1 周期を実行する。判定には、それを出した状態の刻印を付ける。
+static void runThrowCycle(const sf::SystemMode& mode, const sf::StateEstimate& state,
+                          sf::Actuator& actuator, sf::IController& controller)
 {
+    const sf::FlightState flight_state = static_cast<sf::FlightState>(mode.state);
     const sf::ThrowCycle cycle = makeThrowCycle(state);
-    if (cycle.now_us - s_throw_last_us > kThrowReentryGapUs) {
-        s_throw_release.reset();
-        s_throw_released = false;
-        s_throw_catching = false;
-    }
-    s_throw_last_us = cycle.now_us;
+    startThrowOnEntry(mode);
 
     bool done = false;
     if (flight_state == sf::FlightState::THROW_READY) {
@@ -365,15 +381,24 @@ static void runThrowCycle(sf::FlightState flight_state, const sf::StateEstimate&
         if (!s_throw_catching) {
             s_throw_catch.begin(cycle);
             s_throw_catching = true;
+            s_throw_non_finite_steps = 0;
             ESP_LOGI(TAG, "Throw catch: policy %s engaged", sf::kThrowPolicyId);
         }
         float duties[4];
         s_throw_catch.update(cycle, duties);
         actuator.applyTestDuties(duties);   // direct duties, no mixer / ミキサを通さない直接のデューティ
         done = s_throw_catch.done();
+        // A non-finite policy step was turned into the hover duty (throw_catch.hpp); report it.
+        // 有限でない方策のステップはホバーのデューティにした（throw_catch.hpp）。それを報告する。
+        if (s_throw_catch.nonFiniteSteps() != s_throw_non_finite_steps) {
+            s_throw_non_finite_steps = s_throw_catch.nonFiniteSteps();
+            ESP_LOGW(TAG, "Throw catch: non-finite policy output -> hover duty, memory cleared (%d)",
+                     s_throw_non_finite_steps);
+        }
     }
-    const sf::ControllerStatus status = publishControllerStatus(controller, s_throw_released, done);
-    publishLogStream({}, static_cast<uint8_t>(flight_state), sub_mode, status);
+    const sf::ControllerStatus status =
+        publishControllerStatus(controller, s_throw_released, done, mode.state_since_us);
+    publishLogStream({}, mode.state, mode.sub_mode, status);
 }
 
 void ControlTask(void* pvParameters)
@@ -568,7 +593,7 @@ void ControlTask(void* pvParameters)
 
         const sf::FlightState flight_state = static_cast<sf::FlightState>(mode.state);
         if (flight_state == sf::FlightState::THROW_READY || flight_state == sf::FlightState::THROW_CATCH) {
-            runThrowCycle(flight_state, state, actuator, controller, mode.sub_mode);
+            runThrowCycle(mode, state, actuator, controller);
             continue;
         }
 
