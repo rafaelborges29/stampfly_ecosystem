@@ -177,15 +177,29 @@ private:
     static bool decodeControlFrame(const uint8_t* data, int len, ControlPacket& out);
 
     /// SoftAP mode only: drain the non-blocking UDP control socket (opened lazily
-    /// once the AP is up), keep the NEWEST valid packet, resolve its sender's MAC
-    /// and hand it to handleControlPacket(). Called every update() (50Hz), so a
-    /// UDP stick packet waits at most one CommTask period (20 ms).
+    /// once the AP is up), keep the NEWEST packet that is eligible on its own
+    /// (valid, sender's MAC known, acceptsControlSource()) and hand it to
+    /// handleControlPacket(). Called every update() (50Hz), so a UDP stick packet
+    /// waits at most one CommTask period (20 ms).
     /// SoftAP モードのみ: ノンブロッキング UDP 操縦ソケット（AP 起動後に遅延オープン）を
-    /// 空にし、最新の有効電文だけを残して送信元 MAC を引き、handleControlPacket() へ渡す。
-    /// update() ごと（50Hz）に呼ぶため、UDP のスティック電文の待ちは最大 1 周期（20 ms）。
+    /// 空にし、それ自体で受理できる（有効、送信元 MAC が分かる、acceptsControlSource()）最新の
+    /// 電文だけを残して handleControlPacket() へ渡す。update() ごと（50Hz）に呼ぶため、UDP の
+    /// スティック電文の待ちは最大 1 周期（20 ms）。
     ///
     /// @design architecture.md §6 — command flow: ESP-NOW / UDP / SBUS → CommTask [OK]
     void pollUdpControl();
+
+    /// Open the UDP control socket once the AP is up (bound, non-blocking). False while it is not
+    /// open; a failure (socket, bind, or O_NONBLOCK) closes it and disables the UDP path.
+    /// AP 起動後に UDP 操縦ソケットを開く（バインド、ノンブロッキング）。開いていない間は false。
+    /// 失敗（socket・bind・O_NONBLOCK）ではソケットを閉じ、UDP の経路を無効化する。
+    bool openUdpControlSocket();
+
+    /// The pairing filter of handleControlPacket(), without its side effects: true when a packet from
+    /// `mac` would be acted on (pairing and unbound: addressed to this vehicle; bound: the peer).
+    /// handleControlPacket() のペアリングのフィルタを副作用なしで: `mac` からの電文に従うなら true
+    /// （ペアリング中で未バインド: この機体宛、バインド済み: 相手局）。
+    bool acceptsControlSource(const ControlPacket& pkt, const uint8_t mac[6]) const;
 
     /// Find the WiFi MAC of the SoftAP station that holds DHCP lease `ip`
     /// (network byte order). Cached for kUdpMacRefreshMs. False if not found

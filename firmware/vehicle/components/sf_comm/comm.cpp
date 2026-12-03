@@ -1032,52 +1032,83 @@ void Comm::startSoftAp()
 // =============================================================================
 
 // -----------------------------------------------------------------------------
-// pollUdpControl — drain the socket, keep the newest valid packet, route it.
-// pollUdpControl — ソケットを空にし、最新の有効電文だけを振り分ける。
+// openUdpControlSocket — open the non-blocking UDP control socket once the AP is up.
+// openUdpControlSocket — AP 起動後にノンブロッキングの UDP 操縦ソケットを開く。
+// -----------------------------------------------------------------------------
+bool Comm::openUdpControlSocket()
+{
+    if (udp_socket_ >= 0) {
+        return true;
+    }
+    if (!waitForWifiReady(0)) {
+        return false;
+    }
+    udp_socket_ = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    sockaddr_in addr = {};
+    addr.sin_family      = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port        = htons(kUdpControlPort);
+    // The socket must be non-blocking: a blocking recvfrom() would stall CommTask (the ESP-NOW
+    // path, pairing, the link facts) until the next datagram. Any failure disables the path.
+    // ソケットはノンブロッキングでなければならない: ブロッキングの recvfrom() は次のデータグラムまで
+    // CommTask（ESP-NOW の経路、ペアリング、リンクの事実）を止める。どの失敗でもこの経路を無効化する。
+    const bool bound = udp_socket_ >= 0 &&
+                       ::bind(udp_socket_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
+    const int flags = bound ? ::fcntl(udp_socket_, F_GETFL, 0) : -1;
+    if (flags < 0 || ::fcntl(udp_socket_, F_SETFL, flags | O_NONBLOCK) < 0) {
+        ESP_LOGE(TAG, "UDP control socket on %u failed (%s): errno=%d",
+                 static_cast<unsigned>(kUdpControlPort), bound ? "non-blocking" : "open/bind", errno);
+        if (udp_socket_ >= 0) {
+            ::close(udp_socket_);
+        }
+        udp_socket_ = -1;
+        soft_ap_ = false;
+        return false;
+    }
+    ESP_LOGI(TAG, "UDP control ready on %u (same ControlPacket as ESP-NOW)",
+             static_cast<unsigned>(kUdpControlPort));
+    return true;
+}
+
+// -----------------------------------------------------------------------------
+// acceptsControlSource — would handleControlPacket() act on this packet from `mac`?
+// acceptsControlSource — handleControlPacket() はこの `mac` からの電文に従うか。
+// -----------------------------------------------------------------------------
+bool Comm::acceptsControlSource(const ControlPacket& pkt, const uint8_t mac[6]) const
+{
+    // The same filter as handleControlPacket(): while pairing and unbound, only a packet addressed to
+    // this vehicle; once bound, only the bound controller.
+    // handleControlPacket() と同じフィルタ: ペアリング中で未バインドならこの機体宛の電文だけ、バインド後は
+    // バインドした相手局だけ。
+    const bool pairing = pairing_active_.load(std::memory_order_acquire);
+    const bool bound   = paired_.load(std::memory_order_acquire);
+    if (pairing && !bound) {
+        return pkt.drone_mac[0] == own_mac_[3] && pkt.drone_mac[1] == own_mac_[4] &&
+               pkt.drone_mac[2] == own_mac_[5];
+    }
+    return bound && std::memcmp(mac, controller_mac_, 6) == 0;
+}
+
+// -----------------------------------------------------------------------------
+// pollUdpControl — drain the socket, keep the newest ELIGIBLE packet, route it.
+// pollUdpControl — ソケットを空にし、最新の「受理できる」電文だけを振り分ける。
 // -----------------------------------------------------------------------------
 void Comm::pollUdpControl()
 {
-    if (!soft_ap_) {
+    if (!soft_ap_ || !openUdpControlSocket()) {
         return;
     }
 
-    // Open the socket lazily, once the AP is up. A failure disables the path.
-    // AP 起動後にソケットを遅延オープンする。失敗したらこの経路を無効化する。
-    if (udp_socket_ < 0) {
-        if (!waitForWifiReady(0)) {
-            return;
-        }
-        udp_socket_ = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-        sockaddr_in addr = {};
-        addr.sin_family      = AF_INET;
-        addr.sin_addr.s_addr = htonl(INADDR_ANY);
-        addr.sin_port        = htons(kUdpControlPort);
-        if (udp_socket_ < 0 ||
-            ::bind(udp_socket_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
-            ESP_LOGE(TAG, "UDP control socket on %u failed: errno=%d",
-                     static_cast<unsigned>(kUdpControlPort), errno);
-            if (udp_socket_ >= 0) {
-                ::close(udp_socket_);
-            }
-            udp_socket_ = -1;
-            soft_ap_ = false;
-            return;
-        }
-        const int flags = ::fcntl(udp_socket_, F_GETFL, 0);
-        if (flags >= 0) {
-            ::fcntl(udp_socket_, F_SETFL, flags | O_NONBLOCK);
-        }
-        ESP_LOGI(TAG, "UDP control ready on %u (same ControlPacket as ESP-NOW)",
-                 static_cast<unsigned>(kUdpControlPort));
-    }
-
-    // Drain everything queued since the last cycle; only the newest packet
-    // matters (it carries the current stick positions and switch states).
-    // 前周期以降に溜まった電文を全て読み、最新の1通だけを使う（現在のスティック
-    // 位置とスイッチ状態を運ぶのはそれだけ）。
+    // Drain everything queued since the last cycle; only the newest packet matters (it carries the
+    // current stick positions and switch states). Each datagram is checked on its own (sender known to
+    // our AP, and the pairing filter), so a later packet of another client (unpaired, crosstalk) never
+    // masks the paired pilot's packet of the same cycle (that read as a comm loss).
+    // 前周期以降に溜まった電文を全て読み、最新の1通だけを使う（現在のスティック位置とスイッチ状態を運ぶのは
+    // それだけ）。データグラムごとに判定する（送信元が自 AP の端末か、ペアリングのフィルタ）ので、別の端末
+    // （未ペア、混信）の後から来た電文が、同じ周期のペア済みパイロットの電文を隠すことはない（通信断と読めた）。
     uint8_t buf[sizeof(ControlPacket) + 1];
     ControlPacket latest{};
-    uint32_t latest_ip = 0;
+    uint8_t latest_mac[6] = {};
     bool have = false;
     while (true) {
         sockaddr_in src = {};
@@ -1088,21 +1119,18 @@ void Comm::pollUdpControl()
             break;   // nothing more (non-blocking) / これ以上なし
         }
         ControlPacket pkt;
-        if (decodeControlFrame(buf, static_cast<int>(n), pkt)) {
-            latest = pkt;
-            latest_ip = src.sin_addr.s_addr;
-            have = true;
+        uint8_t mac[6];
+        if (!decodeControlFrame(buf, static_cast<int>(n), pkt) ||
+            !lookupStationMac(src.sin_addr.s_addr, mac) || !acceptsControlSource(pkt, mac)) {
+            continue;   // malformed, not our AP's client, or not the paired controller / 不正・自 AP 外・相手局でない
         }
+        latest = pkt;
+        std::memcpy(latest_mac, mac, 6);
+        have = true;
     }
-    if (!have) {
-        return;
+    if (have) {
+        handleControlPacket(latest, latest_mac, kCommandSourceUdp);
     }
-
-    uint8_t mac[6];
-    if (!lookupStationMac(latest_ip, mac)) {
-        return;   // not a DHCP client of our AP / 自 AP の DHCP クライアントでない
-    }
-    handleControlPacket(latest, mac, kCommandSourceUdp);
 }
 
 // -----------------------------------------------------------------------------
