@@ -79,6 +79,7 @@ idf_component_register(
         sf_estimator_complementary
         sf_controller
         sf_controller_pid
+        sf_policy       # api_task.cpp (shared from vehicle) includes throw_catch.hpp
         sf_autotune
         sf_actuator
         sf_app_hooks    # imu_task.cpp (shared from vehicle) calls sf::app::estimator()
